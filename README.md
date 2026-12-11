@@ -108,6 +108,22 @@ Indices are always keys, so `[42]` and `["42"]` reach the same value, as their i
 - `DictionaryStore<Key, Value>`: per-key streams, batches and transactions over a map.
 - `ValueStore<Value>`: a single value to read, set and stream.
 
+## Differences from OptionalSubscripts
+
+Behaviour matches the Swift library, whose tests are ported to `StoreTest`, `DictionaryStoreTest`, `PondTest`, `AnyTest`, `TreeTest` and `LocationTest`. These are the deliberate differences, each kept by a test:
+
+| Here | Swift | Test |
+|---|---|---|
+| A failing document or mapping fails its streams with the error; `retry` starts it afresh | The error is swallowed and the stream waits forever | `PondErrorTest` |
+| Subscribing again after a document was released works | Gets nothing | `PondTest.cancelling grace period`, `PondErrorTest.retry resubscribes to a fresh gush` |
+| Mapping a route to `null`, or a document completing, ends the stream | Waits forever | `PondTest.unmapped route ends the stream`, `PondEdgeTest` |
+| Leaving, remapping or failing at awkward moments keeps reference counts right | Can leak or cancel the wrong document | `PondEdgeTest` |
+| One document mapped at two routes is streamed once to both | Starves the first route | `PondEdgeTest.one document at two routes is streamed once to both` |
+| A root stream hears every change | Only changes one level down | `StoreEdgeTest.the root hears every change` |
+| A transaction belongs to the coroutine that opened it | Concurrent callers share one | `StoreEdgeTest.overlapping transactions from different callers stay separate` |
+
+Not ported: the Combine publishers (`Flow` takes their place) and `json()`.
+
 ## Testing
 
 Every store takes a dispatcher. Pass a test dispatcher to make every interleaving deterministic:
