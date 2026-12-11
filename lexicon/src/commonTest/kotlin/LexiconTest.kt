@@ -19,7 +19,7 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import lexicon.K
 import lexicon.get
-import org.junit.jupiter.api.Test
+import kotlin.test.Test
 import kotlin.test.assertEquals
 
 /** Uses `app.kt`, generated from `src/test/lexicon/app.taskpaper` by `lexicon-generate -t kotlin-lexicon`. */

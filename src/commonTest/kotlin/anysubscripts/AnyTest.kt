@@ -1,6 +1,6 @@
 package anysubscripts
 
-import org.junit.jupiter.api.Test
+import kotlin.test.Test
 import utils.RandomRoutes
 import kotlin.test.assertEquals
 import kotlin.test.assertNull

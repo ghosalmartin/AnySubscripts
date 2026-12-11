@@ -1,5 +1,5 @@
 plugins {
-    kotlin("jvm") version "2.0.20"
+    kotlin("multiplatform") version "2.0.20"
     `maven-publish`
 }
 
@@ -10,39 +10,35 @@ repositories {
     mavenCentral()
 }
 
-dependencies {
-    api("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
-    testImplementation(kotlin("test"))
-    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
-}
-
-tasks.test {
-    useJUnitPlatform()
-}
-
 kotlin {
-    jvmToolchain(17)
     explicitApi()
-}
+    jvmToolchain(17)
 
-tasks.compileTestKotlin {
-    compilerOptions.optIn.add("kotlinx.coroutines.ExperimentalCoroutinesApi")
-}
+    jvm()
+    iosArm64()
+    iosSimulatorArm64()
+    macosArm64()
 
-java {
-    withSourcesJar()
+    sourceSets {
+        commonMain.dependencies {
+            api("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
+        }
+        commonTest.dependencies {
+            implementation(kotlin("test"))
+            implementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
+        }
+        all {
+            languageSettings.optIn("kotlinx.coroutines.ExperimentalCoroutinesApi")
+        }
+    }
 }
 
 publishing {
-    publications {
-        create<MavenPublication>("maven") {
-            artifactId = "anysubscripts"
-            from(components["java"])
-            pom {
-                name.set("AnySubscripts")
-                description.set("Routed streams, batch updates and atomic transactions over Any? trees, for Kotlin coroutines.")
-                url.set("https://github.com/ghosalmartin/AnySubscripts")
-            }
+    publications.withType<MavenPublication> {
+        pom {
+            name.set("AnySubscripts")
+            description.set("Routed streams, batch updates and atomic transactions over Any? trees, for Kotlin coroutines.")
+            url.set("https://github.com/ghosalmartin/AnySubscripts")
         }
     }
 }

@@ -1,5 +1,5 @@
 plugins {
-    kotlin("jvm")
+    kotlin("multiplatform")
     `maven-publish`
 }
 
@@ -11,36 +11,33 @@ repositories {
     maven("https://jitpack.io")
 }
 
-dependencies {
-    api(project(":"))
-    api("com.github.ghosalmartin:Lexicon:9a2bd1e2ea")
-    testImplementation(kotlin("test"))
-    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
-}
-
-tasks.test {
-    useJUnitPlatform()
-}
-
 kotlin {
-    jvmToolchain(17)
     explicitApi()
-}
+    jvmToolchain(17)
 
-java {
-    withSourcesJar()
+    jvm()
+    iosArm64()
+    iosSimulatorArm64()
+    macosArm64()
+
+    sourceSets {
+        commonMain.dependencies {
+            api(project(":"))
+            api("com.github.ghosalmartin.Lexicon:kotlin-lexicon:4f696245eb")
+        }
+        commonTest.dependencies {
+            implementation(kotlin("test"))
+            implementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
+        }
+    }
 }
 
 publishing {
-    publications {
-        create<MavenPublication>("maven") {
-            artifactId = "anysubscripts-lexicon"
-            from(components["java"])
-            pom {
-                name.set("AnySubscripts Lexicon")
-                description.set("Address AnySubscripts stores and ponds with Lexicon tags.")
-                url.set("https://github.com/ghosalmartin/AnySubscripts")
-            }
+    publications.withType<MavenPublication> {
+        pom {
+            name.set("AnySubscripts Lexicon")
+            description.set("Address AnySubscripts stores and ponds with Lexicon tags.")
+            url.set("https://github.com/ghosalmartin/AnySubscripts")
         }
     }
 }

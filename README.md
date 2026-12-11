@@ -1,6 +1,6 @@
 # AnySubscripts
 
-Kotlin counterpart to [OptionalSubscripts](https://github.com/thousandyears/OptionalSubscripts): routed streams, batch updates and atomic transactions over `Any?` trees, built on coroutines.
+Kotlin counterpart to [OptionalSubscripts](https://github.com/thousandyears/OptionalSubscripts): routed streams, batch updates and atomic transactions over `Any?` trees, built on coroutines. Multiplatform: JVM, iOS and macOS.
 
 [![Unit Tests](https://github.com/ghosalmartin/AnySubscripts/actions/workflows/gradle.yml/badge.svg)](https://github.com/ghosalmartin/AnySubscripts/actions/workflows/gradle.yml)
 
@@ -16,7 +16,7 @@ dependencies {
 }
 ```
 
-Or build it locally with `./gradlew publishToMavenLocal` and depend on `io.github.ghosalmartin:anysubscripts:0.1.0-SNAPSHOT`.
+JitPack builds on Linux, so it serves the JVM artifacts only. For iOS or macOS, build locally with `./gradlew publishToMavenLocal` on a Mac and depend on `io.github.ghosalmartin:anysubscripts:0.1.0-SNAPSHOT`.
 
 ## Values
 
@@ -121,4 +121,6 @@ fun example() = runTest {
 }
 ```
 
-The examples above are kept true by `ReadmeTest`.
+The examples above are kept true by `ReadmeTest`. Run the tests with `./gradlew jvmTest macosArm64Test`.
+
+The Lexicon module's runtime comes from JitPack, which has JVM builds only. With a checkout of [Lexicon](https://github.com/ghosalmartin/Lexicon) beside this repository, as `../Lexicon`, the build uses that instead, which also gives the module its Apple targets.
