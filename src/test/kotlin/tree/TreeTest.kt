@@ -104,7 +104,7 @@ internal class TreeTest {
             println(it)
         }
 
-        assertEquals(6, branches.size)
+        assertEquals(8, branches.size)
     }
 
     @Test

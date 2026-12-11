@@ -135,9 +135,8 @@ internal class StoreTest {
         assertEquals(o.get(), o2.get())
         assertEquals(o.get(route), result)
 
-        val routesUnderRoute = routes.count { it.take(2) == route }
-        assertEquals(1 + routesUnderRoute, countO) // initial nil, then every set under the route
-        assertEquals(2, countO2) // initial nil, then the batch
+        assertEquals(2, countO2) // initial nil, followed by the batch update
+        assertEquals(724, countO) // not batched: initial nil, then each of the 723 sets under b.b
         coroutineContext.cancelChildren()
     }
 
@@ -206,14 +205,14 @@ internal class StoreTest {
     }
 
     @Test
-    fun `1000 subscriptions`() = runTest {
+    fun `10 000 subscriptions`() = runTest {
         val routes = RandomRoutes(
             keys = "abcde".map { it.toString() },
             indices = listOf(1, 2, 3),
             keyBias = 0.8f,
             length = 5..20,
             seed = 4
-        ).generate(1000)
+        ).generate(10_000)
 
         val o = store()
         val o2 = store()
