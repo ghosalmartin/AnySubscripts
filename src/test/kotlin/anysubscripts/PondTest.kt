@@ -84,6 +84,19 @@ class PondTest {
     }
 
     @Test
+    fun `unmapped route ends the stream`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val pond = Pond(source = Database(dispatcher), dispatcher = dispatcher)
+
+        val values = mutableListOf<Any?>()
+        val job = launch { pond.stream(!listOf("way")).collect { values += it } } // too short to name a document
+        advanceUntilIdle()
+
+        assertTrue(job.isCompleted)
+        assertEquals(emptyList(), values)
+    }
+
+    @Test
     fun `cancelling grace period`() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val db = Database(dispatcher)

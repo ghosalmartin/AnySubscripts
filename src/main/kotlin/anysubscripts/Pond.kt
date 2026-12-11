@@ -6,7 +6,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.channels.ProducerScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -53,7 +55,12 @@ public class Pond<GushID : Any>(
         var sourceID: GushID? = null
         var job: Job? = null
         var isClosed = false
+
+        /** Completes with `null` when the route is unmapped, or with the error that failed its gush. */
+        val end = CompletableDeferred<Throwable?>()
     }
+
+    private val subscribers = mutableSetOf<Subscriber>()
 
     /** Keeps an unreferenced source alive for [period] in case it is subscribed to again. */
     public suspend fun setCancellingGracePeriod(period: Duration): Unit =
@@ -67,18 +74,23 @@ public class Pond<GushID : Any>(
 
     /**
      * Streams the value at [route], following the source's mapping of [route] to a gush as it
-     * changes. Ends if the source maps [route] to `null`.
+     * changes. Ends if the source maps [route] to `null`, and fails with the error of a source or
+     * gush that fails; a gush that failed is dropped, so `retry` starts it afresh.
      */
     public fun stream(route: Route, bufferingPolicy: BufferingPolicy = BufferingPolicy.Default): Flow<Any?> =
         channelFlow {
             val subscriber = Subscriber(route.toList(), bufferingPolicy, this)
             try {
-                var unmapped = false
-                source.source(subscriber.route)
-                    .takeWhile { (it != null).also { mapped -> unmapped = !mapped } }
-                    .filterNotNull()
-                    .collect { (id, srcRoute) -> withContext(serial) { onSource(id, srcRoute.toList(), subscriber) } }
-                if (!unmapped) awaitCancellation()
+                launch {
+                    var unmapped = false
+                    source.source(subscriber.route)
+                        .takeWhile { (it != null).also { mapped -> unmapped = !mapped } }
+                        .filterNotNull()
+                        .collect { (id, srcRoute) -> withContext(serial) { onSource(id, srcRoute.toList(), subscriber) } }
+                    if (unmapped) subscriber.end.complete(null)
+                }
+                subscriber.end.await()?.let { throw it }
+                coroutineContext.cancelChildren()
             } finally {
                 withContext(NonCancellable + serial) { close(subscriber) }
             }
@@ -88,6 +100,7 @@ public class Pond<GushID : Any>(
 
     private fun onSource(id: GushID, srcRoute: List<Location>, subscriber: Subscriber) {
         if (subscriber.isClosed) return
+        subscribers += subscriber
         val current = sourceIDs[srcRoute]
         if (current == id) {
             val pending = gushSources.getValue(id).pending
@@ -96,7 +109,13 @@ public class Pond<GushID : Any>(
         }
         if (current != null) cancel(current)
         val job = scope.launch {
-            source.stream(id).collect { gush -> onGush(id, srcRoute, gush) }
+            try {
+                source.stream(id).collect { gush -> onGush(id, srcRoute, gush) }
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (error: Throwable) {
+                fail(id, error)
+            }
         }
         sourceIDs[srcRoute] = id
         gushSources[id] = GushSource(job, subscriber)
@@ -125,7 +144,16 @@ public class Pond<GushID : Any>(
         }
     }
 
+    /** Drops the gush [id] and fails every subscriber waiting on it or holding it. */
+    private fun fail(id: GushID, error: Throwable) {
+        val gushSource = gushSources[id] ?: return
+        val affected = subscribers.filter { it.sourceID == id } + gushSource.pending.orEmpty()
+        cancel(id)
+        affected.forEach { it.end.complete(error) }
+    }
+
     private fun close(subscriber: Subscriber) {
+        subscribers -= subscriber
         subscriber.isClosed = true
         subscriber.job?.cancel()
         subscriber.sourceID?.let { count(it, -1) }
