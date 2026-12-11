@@ -1,7 +1,6 @@
-import any.any
+import any.frozen
 import any.get
-import any.set
-import any.snapshot
+import any.setting
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -34,7 +33,9 @@ class Store(dispatcher: CoroutineDispatcher = Dispatchers.Default) {
     private val serial = dispatcher.limitedParallelism(1)
     private val scope = CoroutineScope(SupervisorJob() + serial)
 
-    private val data: Any? by any()
+    /** Only written on [serial]; read from anywhere, since every write replaces it with a new immutable tree. */
+    @Volatile
+    private var data: Any? = null
     private val subscriptions = Tree<Location, Subject>()
     private val transactionUpdates = mutableMapOf<TransactionalLevel, BatchUpdates>()
     private var transactionLevel = 0
@@ -51,34 +52,37 @@ class Store(dispatcher: CoroutineDispatcher = Dispatchers.Default) {
         withContext(serial) {
             val route = route.toList()
             val channel = bufferingPolicy.channel<Any?>()
-            channel.trySend(data[route].snapshot())
+            channel.trySend(data[route])
             val id = ++count
-            // `put`, not `[id] =`: the explicit `any.set` import would shadow MutableMap.set.
-            subscriptions[route, mutableMapOf()]!!.put(id, channel)
+            subscriptions[route, mutableMapOf()]!![id] = channel
             channel.invokeOnClose { scope.launch { remove(route, id) } }
             channel.consumeAsFlow()
         }
 
     suspend fun set(vararg route: Location, value: Any?) = set(route.toList(), value)
 
-    suspend fun set(route: Route, value: Any?): Unit =
+    suspend fun set(route: Route, value: Any?) {
+        val route = route.toList()
+        val value = value.frozen()
         withContext(serial) {
-            val route = route.toList()
             if (transactionLevel > 0) {
                 transactionUpdates.getOrPut(transactionLevel) { mutableListOf() } += route to value
             } else {
-                data[route] = value
+                data = data.setting(route, value)
                 didSet(route, value)
             }
         }
+    }
 
-    suspend fun batch(updates: List<Pair<Route, Any?>>): Unit =
+    suspend fun batch(updates: List<Pair<Route, Any?>>) {
+        val updates = updates.map { (route, value) -> route to value.frozen() }
         withContext(serial) { applyBatch(updates) }
+    }
 
     suspend fun get(vararg route: Location): Any? = get(route.toList())
 
-    suspend fun get(route: Route? = null): Any? =
-        withContext(serial) { (if (route == null) data else data[route]).snapshot() }
+    /** The committed value at [route]; reads the current tree directly, without waiting for the lane. */
+    suspend fun get(route: Route? = null): Any? = data.let { if (route == null) it else it[route] }
 
     /**
      * Runs [updates] and applies every `set` made inside it as one batch, or none of them if it
@@ -121,7 +125,7 @@ class Store(dispatcher: CoroutineDispatcher = Dispatchers.Default) {
     private fun applyBatch(updates: List<Pair<Route, Any?>>) {
         val routes = mutableSetOf<List<Location>>()
         updates.forEach { (route, value) ->
-            data[route] = value
+            data = data.setting(route, value)
             routes += subscriptions.routes(route).filter { subscriptions[it] != null }
         }
         routes.sortedWith { route1, route2 -> route1.compareTo(route2) }
@@ -129,8 +133,7 @@ class Store(dispatcher: CoroutineDispatcher = Dispatchers.Default) {
     }
 
     private fun notify(subject: Subject, value: Any?) {
-        val snapshot = value.snapshot()
-        subject.values.forEach { it.trySend(snapshot) }
+        subject.values.forEach { it.trySend(value) }
     }
 
     private fun remove(route: List<Location>, id: ID) {

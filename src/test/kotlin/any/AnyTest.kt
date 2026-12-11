@@ -13,14 +13,14 @@ class AnyTest {
 
     @Test
     fun subscripts() {
-        var o: Any? by any()
+        val o = any()
 
-        o = null
-        o = emptyList<Any?>()
-        o = emptyMap<Any?, Any?>()
+        o.value = null
+        o.value = emptyList<Any?>()
+        o.value = emptyMap<String, Any?>()
 
         o[emptyList<Location>()] = "👋"
-        assertEquals("👋", o[emptyList<Location>()])
+        assertEquals("👋", o())
 
         o["one"] = 1
         assertEquals(1, o["one"])
@@ -29,7 +29,7 @@ class AnyTest {
         assertEquals(2, o["one", 2])
 
         o["one", 3] = null
-        assertEquals(listOf(null, null, 2), o["one"])
+        assertEquals(listOf(null, null, 2), o["one"]) // did not append
 
         o["one", 2] = mapOf("three" to 4)
         assertEquals(4, o["one", 2, "three"])
@@ -38,12 +38,12 @@ class AnyTest {
         assertNull(o["one"])
 
         o["one", "two"] = null
-        assertNull(o[emptyList<Location>()])
+        assertNull(o())
     }
 
     @Test
     fun `missing route reads as null`() {
-        val o: Any? by any()
+        val o = any()
         o["a", "b"] = 1
 
         assertNull(o["x", "a"]) // must not restart from the root at "a"
@@ -52,7 +52,7 @@ class AnyTest {
 
     @Test
     fun `conflicting container is replaced`() {
-        val o: Any? by any()
+        val o = any()
         o[1, "d"] = "map"
         o[1, 2] = "list"
 
@@ -73,33 +73,11 @@ class AnyTest {
 
         val routes = randomRoutes.generate(10000)
 
-        val o: Any? by any()
+        val o = any()
 
         routes.forEach { route ->
             o[route] = "✅"
             assertEquals("✅", o[route])
-        }
-    }
-
-    @Test
-    fun `path performance`() {
-        val randomRoutes =
-            RandomRoutes(
-                keys = "abcde".map { it.toString() },
-                indices = listOf(1, 2, 3),
-                keyBias = 0.8f,
-                length = 5..20,
-                seed = 4
-            )
-
-        val routes = randomRoutes.generate(10000)
-
-        measureTime {
-            routes.forEach {
-                get(it)
-            }
-        }.also {
-            println(it)
         }
     }
 
@@ -113,7 +91,7 @@ class AnyTest {
             seed = 4
         ).generate(10000)
 
-        val o: Any? by any()
+        val o = any()
         routes.forEach { route -> o[route] = "✅" }
 
         var p: Any? = null
@@ -139,7 +117,7 @@ class AnyTest {
 
         val routes = randomRoutes.generate(10000)
 
-        val o: Any? by any()
+        val o = any()
 
         measureTime {
             routes.forEach { route ->
