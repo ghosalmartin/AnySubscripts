@@ -1,7 +1,7 @@
 package utils
 
-import Location
-import Route
+import anysubscripts.Location
+import anysubscripts.Route
 
 internal operator fun Collection<Collection<Any>>.not(): List<Route> =
     map {

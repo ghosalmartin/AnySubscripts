@@ -1,3 +1,5 @@
+package anysubscripts
+
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -12,30 +14,30 @@ import kotlinx.coroutines.withContext
  * Per-key streams, batch updates and atomic, nestable transactions over a map. Confined to one
  * serial lane, and re-entrant, exactly like [Store].
  */
-class DictionaryStore<Key, Value>(
+public class DictionaryStore<Key, Value>(
     dictionary: Map<Key, Value> = emptyMap(),
     dispatcher: CoroutineDispatcher = Dispatchers.Default
 ) {
 
     /** Updates applied in order by [batch]. */
-    class BatchUpdates<Key, Value> : Iterable<Pair<Key, Value?>> {
+    public class BatchUpdates<Key, Value> : Iterable<Pair<Key, Value?>> {
 
         private val updates = mutableListOf<Pair<Key, Value?>>()
 
-        fun set(key: Key, value: Value?) {
+        public fun set(key: Key, value: Value?) {
             updates += key to value
         }
 
         /** The last value set for [key]; throws [Error.NilAt] if there is none, or it was null. */
-        fun get(key: Key): Value =
+        public fun get(key: Key): Value =
             updates.lastOrNull { it.first == key }?.second ?: throw Error.NilAt(key)
 
         override fun iterator(): Iterator<Pair<Key, Value?>> = updates.iterator()
     }
 
-    sealed class Error(message: String) : Exception(message) {
-        class NilAt(val key: Any?) : Error("Nothing at key $key")
-        class Casting(val key: Any?, val value: Any?, val to: String) : Error("Cannot cast $value at key $key to $to")
+    public sealed class Error(message: String) : Exception(message) {
+        public class NilAt(public val key: Any?) : Error("Nothing at key $key")
+        public class Casting(public val key: Any?, public val value: Any?, public val to: String) : Error("Cannot cast $value at key $key to $to")
     }
 
     private val serial = dispatcher.limitedParallelism(1)
@@ -48,10 +50,10 @@ class DictionaryStore<Key, Value>(
     private var count = 0
 
     /** A copy of the whole dictionary. */
-    suspend fun dictionary(): Map<Key, Value> = withContext(serial) { LinkedHashMap(data) }
+    public suspend fun dictionary(): Map<Key, Value> = withContext(serial) { LinkedHashMap(data) }
 
     /** The value at [key] when this call ran, then every change to it. Collect it once. */
-    suspend fun stream(key: Key, bufferingPolicy: BufferingPolicy = BufferingPolicy.Default): Flow<Value?> =
+    public suspend fun stream(key: Key, bufferingPolicy: BufferingPolicy = BufferingPolicy.Default): Flow<Value?> =
         withContext(serial) {
             val channel = bufferingPolicy.channel<Value?>()
             channel.trySend(data[key])
@@ -62,10 +64,10 @@ class DictionaryStore<Key, Value>(
         }
 
     /** The value at [key]; throws [Error.NilAt] if there is none. */
-    suspend fun get(key: Key): Value =
+    public suspend fun get(key: Key): Value =
         withContext(serial) { data[key] ?: throw Error.NilAt(key) }
 
-    suspend fun set(key: Key, value: Value?): Unit =
+    public suspend fun set(key: Key, value: Value?): Unit =
         withContext(serial) {
             if (transactionLevel > 0) {
                 transactionUpdates.getOrPut(transactionLevel) { mutableListOf() } += key to value
@@ -75,7 +77,7 @@ class DictionaryStore<Key, Value>(
             }
         }
 
-    suspend fun batch(updates: Iterable<Pair<Key, Value?>>): Unit =
+    public suspend fun batch(updates: Iterable<Pair<Key, Value?>>): Unit =
         withContext(serial) { applyBatch(updates) }
 
     /**
@@ -83,7 +85,7 @@ class DictionaryStore<Key, Value>(
      * throws, in which case the exception is rethrown. Transactions nest; only the outermost one
      * publishes.
      */
-    suspend fun transaction(updates: suspend DictionaryStore<Key, Value>.() -> Unit): Unit =
+    public suspend fun transaction(updates: suspend DictionaryStore<Key, Value>.() -> Unit): Unit =
         withContext(serial) {
             transactionLevel += 1
             try {
@@ -102,9 +104,9 @@ class DictionaryStore<Key, Value>(
             }
         }
 
-    suspend fun transactionLevel(): Int = withContext(serial) { transactionLevel }
+    public suspend fun transactionLevel(): Int = withContext(serial) { transactionLevel }
 
-    suspend fun isInTransaction(): Boolean = transactionLevel() > 0
+    public suspend fun isInTransaction(): Boolean = transactionLevel() > 0
 
     // Everything below runs on `serial` and never suspends.
 
@@ -132,5 +134,5 @@ class DictionaryStore<Key, Value>(
 }
 
 /** The value at [key] as an [A]; throws [DictionaryStore.Error.NilAt] or [DictionaryStore.Error.Casting]. */
-suspend inline fun <Key, reified A> DictionaryStore<Key, *>.getAs(key: Key): A =
+public suspend inline fun <Key, reified A> DictionaryStore<Key, *>.getAs(key: Key): A =
     get(key).let { it as? A ?: throw DictionaryStore.Error.Casting(key, it, A::class.simpleName ?: "?") }

@@ -1,3 +1,5 @@
+package anysubscripts
+
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -8,28 +10,28 @@ import kotlinx.coroutines.flow.buffer
  * Sending under any policy never suspends, so a slow subscriber can never stall the store that
  * notifies it.
  */
-sealed interface BufferingPolicy {
+public sealed interface BufferingPolicy {
 
     /** Keep every value. */
-    data object Unbounded : BufferingPolicy
+    public data object Unbounded : BufferingPolicy
 
     /** Keep the newest [limit] values, dropping the oldest. */
-    data class BufferingNewest(val limit: Int) : BufferingPolicy {
+    public data class BufferingNewest(val limit: Int) : BufferingPolicy {
         init {
             require(limit > 0) { "limit must be positive" }
         }
     }
 
     /** Keep the oldest [limit] values, dropping the newest. */
-    data class BufferingOldest(val limit: Int) : BufferingPolicy {
+    public data class BufferingOldest(val limit: Int) : BufferingPolicy {
         init {
             require(limit > 0) { "limit must be positive" }
         }
     }
 
-    companion object {
+    public companion object {
         /** Keep only the newest value. */
-        val Default: BufferingPolicy = BufferingNewest(1)
+        public val Default: BufferingPolicy = BufferingNewest(1)
     }
 }
 

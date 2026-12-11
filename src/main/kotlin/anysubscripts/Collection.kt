@@ -1,7 +1,9 @@
-val <T> Collection<T>.unlessEmpty: Collection<T>?
+package anysubscripts
+
+internal val <T> Collection<T>.unlessEmpty: Collection<T>?
     get() = ifEmpty { null }
 
-val <T> Collection<T>.lineage: List<List<T>>
+internal val <T> Collection<T>.lineage: List<List<T>>
     get() =
         toList()
             .dropLast(1)
@@ -9,5 +11,5 @@ val <T> Collection<T>.lineage: List<List<T>>
                 acc.apply { add(if (index > 0) acc[index - 1] + item else listOf(item)) }
             }.reversed()
 
-val <T> Collection<T>.dropFirst: Collection<T>
+internal val <T> Collection<T>.dropFirst: Collection<T>
     get() = drop(1)

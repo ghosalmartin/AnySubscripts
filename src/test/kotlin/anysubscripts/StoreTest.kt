@@ -1,4 +1,5 @@
-import any.get
+package anysubscripts
+
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.map

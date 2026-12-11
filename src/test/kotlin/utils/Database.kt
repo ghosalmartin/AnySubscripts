@@ -1,10 +1,10 @@
 package utils
 
-import Geyser
-import Location
-import Route
-import Store
-import description
+import anysubscripts.Geyser
+import anysubscripts.Location
+import anysubscripts.Route
+import anysubscripts.Store
+import anysubscripts.description
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow

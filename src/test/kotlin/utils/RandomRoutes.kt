@@ -1,7 +1,7 @@
 package utils
 
-import Location
-import Route
+import anysubscripts.Location
+import anysubscripts.Route
 import kotlin.random.Random
 
 class RandomRoutes(

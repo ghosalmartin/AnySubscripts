@@ -1,3 +1,5 @@
+package anysubscripts
+
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -22,10 +24,10 @@ import kotlin.time.Duration
  *
  * State is confined to [serial] in the same way as [Store].
  */
-class Pond<GushID : Any, Source : Geyser<GushID, Flow<Any?>, Flow<Pair<GushID, Route>?>>>(
+public class Pond<GushID : Any, Source : Geyser<GushID, Flow<Any?>, Flow<Pair<GushID, Route>?>>>(
     private val source: Source,
     dispatcher: CoroutineDispatcher = Dispatchers.Default,
-    val store: Store = Store(dispatcher),
+    public val store: Store = Store(dispatcher),
 ) {
 
     private val serial = dispatcher.limitedParallelism(1)
@@ -54,20 +56,20 @@ class Pond<GushID : Any, Source : Geyser<GushID, Flow<Any?>, Flow<Pair<GushID, R
     }
 
     /** Keeps an unreferenced source alive for [period] in case it is subscribed to again. */
-    suspend fun setCancellingGracePeriod(period: Duration) =
+    public suspend fun setCancellingGracePeriod(period: Duration): Unit =
         withContext(serial) { cancellingGracePeriod = period.coerceAtLeast(Duration.ZERO) }
 
     /** How many subscribers hold [id], or `null` if it is not being streamed. */
-    suspend fun referenceCount(id: GushID): Int? = withContext(serial) { gushSources[id]?.referenceCount }
+    public suspend fun referenceCount(id: GushID): Int? = withContext(serial) { gushSources[id]?.referenceCount }
 
-    fun stream(vararg route: Location, bufferingPolicy: BufferingPolicy = BufferingPolicy.Default): Flow<Any?> =
+    public fun stream(vararg route: Location, bufferingPolicy: BufferingPolicy = BufferingPolicy.Default): Flow<Any?> =
         stream(route.toList(), bufferingPolicy)
 
     /**
      * Streams the value at [route], following the source's mapping of [route] to a gush as it
      * changes. Ends if the source maps [route] to `null`.
      */
-    fun stream(route: Route, bufferingPolicy: BufferingPolicy = BufferingPolicy.Default): Flow<Any?> =
+    public fun stream(route: Route, bufferingPolicy: BufferingPolicy = BufferingPolicy.Default): Flow<Any?> =
         channelFlow {
             val subscriber = Subscriber(route.toList(), bufferingPolicy, this)
             try {

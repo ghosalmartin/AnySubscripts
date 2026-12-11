@@ -1,6 +1,5 @@
-import any.frozen
-import any.get
-import any.setting
+package anysubscripts
+
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -10,12 +9,11 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.consumeAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import tree.Tree
 
-typealias BatchUpdates = MutableList<Pair<Route, Any?>>
-typealias TransactionalLevel = Int
-typealias ID = Int
-typealias Subject = MutableMap<ID, SendChannel<Any?>>
+public typealias BatchUpdates = MutableList<Pair<Route, Any?>>
+internal typealias TransactionalLevel = Int
+internal typealias ID = Int
+internal typealias Subject = MutableMap<ID, SendChannel<Any?>>
 
 /**
  * Routed streams, batch updates and atomic, nestable transactions over an `Any?` tree.
@@ -28,7 +26,7 @@ typealias Subject = MutableMap<ID, SendChannel<Any?>>
  * Pass a test dispatcher (e.g. `StandardTestDispatcher(testScheduler)`) to make every interleaving
  * deterministic.
  */
-class Store(dispatcher: CoroutineDispatcher = Dispatchers.Default) {
+public class Store(dispatcher: CoroutineDispatcher = Dispatchers.Default) {
 
     private val serial = dispatcher.limitedParallelism(1)
     private val scope = CoroutineScope(SupervisorJob() + serial)
@@ -41,14 +39,14 @@ class Store(dispatcher: CoroutineDispatcher = Dispatchers.Default) {
     private var transactionLevel = 0
     private var count = 0
 
-    suspend fun stream(vararg route: Location, bufferingPolicy: BufferingPolicy = BufferingPolicy.Default): Flow<Any?> =
+    public suspend fun stream(vararg route: Location, bufferingPolicy: BufferingPolicy = BufferingPolicy.Default): Flow<Any?> =
         stream(route.toList(), bufferingPolicy)
 
     /**
      * Subscribes to [route] immediately: the returned flow starts with
      * the value at [route] when this call ran, then every change after it. It can be collected once.
      */
-    suspend fun stream(route: Route, bufferingPolicy: BufferingPolicy = BufferingPolicy.Default): Flow<Any?> =
+    public suspend fun stream(route: Route, bufferingPolicy: BufferingPolicy = BufferingPolicy.Default): Flow<Any?> =
         withContext(serial) {
             val route = route.toList()
             val channel = bufferingPolicy.channel<Any?>()
@@ -59,9 +57,9 @@ class Store(dispatcher: CoroutineDispatcher = Dispatchers.Default) {
             channel.consumeAsFlow()
         }
 
-    suspend fun set(vararg route: Location, value: Any?) = set(route.toList(), value)
+    public suspend fun set(vararg route: Location, value: Any?): Unit = set(route.toList(), value)
 
-    suspend fun set(route: Route, value: Any?) {
+    public suspend fun set(route: Route, value: Any?) {
         val route = route.toList()
         val value = value.frozen()
         withContext(serial) {
@@ -74,15 +72,15 @@ class Store(dispatcher: CoroutineDispatcher = Dispatchers.Default) {
         }
     }
 
-    suspend fun batch(updates: List<Pair<Route, Any?>>) {
+    public suspend fun batch(updates: List<Pair<Route, Any?>>) {
         val updates = updates.map { (route, value) -> route to value.frozen() }
         withContext(serial) { applyBatch(updates) }
     }
 
-    suspend fun get(vararg route: Location): Any? = get(route.toList())
+    public suspend fun get(vararg route: Location): Any? = get(route.toList())
 
     /** The committed value at [route]; reads the current tree directly, without waiting for the lane. */
-    suspend fun get(route: Route? = null): Any? = data.let { if (route == null) it else it[route] }
+    public suspend fun get(route: Route? = null): Any? = data.let { if (route == null) it else it[route] }
 
     /**
      * Runs [updates] and applies every `set` made inside it as one batch, or none of them if it
@@ -90,7 +88,7 @@ class Store(dispatcher: CoroutineDispatcher = Dispatchers.Default) {
      * publishes. Other callers can run while [updates] is suspended, and their sets
      * join the open transaction.
      */
-    suspend fun transaction(updates: suspend Store.() -> Unit): Unit =
+    public suspend fun transaction(updates: suspend Store.() -> Unit): Unit =
         withContext(serial) {
             transactionLevel += 1
             try {
@@ -109,7 +107,7 @@ class Store(dispatcher: CoroutineDispatcher = Dispatchers.Default) {
             }
         }
 
-    suspend fun transactionalLevel(): Int = withContext(serial) { transactionLevel }
+    public suspend fun transactionalLevel(): Int = withContext(serial) { transactionLevel }
 
     // Everything below runs on `serial` and never suspends.
 
