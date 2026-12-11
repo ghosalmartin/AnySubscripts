@@ -21,6 +21,17 @@ public sealed interface Location : Comparable<Location> {
 
 public typealias Route = Collection<Location>
 
+/** A route from strings (keys), ints (indices) and [Location]s: `Route("way", "to", 1)`. */
+public fun Route(vararg locations: Any): Route =
+    locations.map {
+        when (it) {
+            is String -> Location(it)
+            is Int -> Location(it)
+            is Location -> it
+            else -> throw IllegalArgumentException("Only strings, ints and locations are supported in a route")
+        }
+    }
+
 public val Location.key: String?
     get() = when (this) {
         is Location.Index -> null

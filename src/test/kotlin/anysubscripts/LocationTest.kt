@@ -99,4 +99,9 @@ internal class LocationTest {
 
         assertEquals(expected, routes)
     }
+
+    @Test
+    fun `route from keys and indices`() {
+        assertEquals(listOf(Location("way"), Location(2), Location("heart")), Route("way", 2, Location("heart")))
+    }
 }
