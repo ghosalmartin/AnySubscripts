@@ -24,8 +24,8 @@ import kotlin.time.Duration
  *
  * State is confined to [serial] in the same way as [Store].
  */
-public class Pond<GushID : Any, Source : Geyser<GushID, Flow<Any?>, Flow<Pair<GushID, Route>?>>>(
-    private val source: Source,
+public class Pond<GushID : Any>(
+    private val source: Geyser<GushID>,
     dispatcher: CoroutineDispatcher = Dispatchers.Default,
     public val store: Store = Store(dispatcher),
 ) {

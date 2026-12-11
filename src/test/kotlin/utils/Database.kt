@@ -9,17 +9,16 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
-
-typealias Gushes = Flow<Any?>
-typealias GushRouteToMapping = Flow<Pair<String, Route>?>
 
 /**
  * A versioned document database: the first [gushRouteCount] locations of a route name a document,
  * stored in [store] under a single key such as `"v/1.0/way/to"`.
  */
-class Database(dispatcher: CoroutineDispatcher = Dispatchers.Default) : Geyser<String, Gushes, GushRouteToMapping> {
+class Database(dispatcher: CoroutineDispatcher = Dispatchers.Default) : Geyser<String> {
 
     val store = Store(dispatcher)
 
@@ -34,9 +33,9 @@ class Database(dispatcher: CoroutineDispatcher = Dispatchers.Default) : Geyser<S
     fun route(route: Route, version: Int): Route =
         listOf(Location("v/$version.0/${route.take(gushRouteCount).joinToString("/")}")) + route.drop(gushRouteCount)
 
-    override suspend fun stream(gush: String): Gushes = store.stream(Location(gush))
+    override fun stream(gush: String): Flow<Any?> = flow { emitAll(store.stream(Location(gush))) }
 
-    override suspend fun source(route: Route): GushRouteToMapping =
+    override fun source(route: Route): Flow<Pair<String, Route>?> =
         if (route.size < gushRouteCount) {
             flowOf(null)
         } else {
