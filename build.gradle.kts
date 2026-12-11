@@ -21,4 +21,9 @@ tasks.test {
 
 kotlin {
     jvmToolchain(17)
+    explicitApi()
+}
+
+tasks.compileTestKotlin {
+    compilerOptions.optIn.add("kotlinx.coroutines.ExperimentalCoroutinesApi")
 }

@@ -1,7 +1,4 @@
-package any
-
-import Location
-import Route
+package anysubscripts
 
 /*
  * Values are immutable trees of `Map<String, Any?>`, `List<Any?>` and scalars. A write returns a new
@@ -9,15 +6,15 @@ import Route
  * be handed out, kept and compared without ever being copied again.
  */
 
-operator fun Any?.get(route: Route): Any? =
+public operator fun Any?.get(route: Route): Any? =
     route.fold(this) { value, location -> value[location] }
 
-operator fun Any?.get(vararg route: Location): Any? = get(route.toList())
+public operator fun Any?.get(vararg route: Location): Any? = get(route.toList())
 
-operator fun Any?.get(vararg route: Any): Any? = get(route.toRoute())
+public operator fun Any?.get(vararg route: Any): Any? = get(route.toRoute())
 
 @Suppress("UNCHECKED_CAST")
-operator fun Any?.get(location: Location): Any? =
+public operator fun Any?.get(location: Location): Any? =
     when (location) {
         is Location.Key -> (this as? Map<String, *>)?.get(location.key)
         is Location.Index -> (this as? List<*>)?.getOrNull(location.index)
@@ -28,7 +25,7 @@ operator fun Any?.get(location: Location): Any? =
  * index anything that is not a list (padding it with nulls); a container left empty, and trailing
  * nulls in a list, are removed all the way up.
  */
-fun Any?.setting(route: Route, value: Any?): Any? = setting(route.toList(), 0, value.frozen())
+public fun Any?.setting(route: Route, value: Any?): Any? = setting(route.toList(), 0, value.frozen())
 
 private fun Any?.setting(route: List<Location>, from: Int, value: Any?): Any? {
     if (from == route.size) return value
@@ -61,7 +58,7 @@ private fun Any?.setting(location: Location, value: Any?): Any? =
  * An immutable deep copy of [this], made once when a value enters a tree. Values that are already
  * frozen are returned as they are, so moving them between trees costs nothing.
  */
-fun Any?.frozen(): Any? =
+public fun Any?.frozen(): Any? =
     when (this) {
         is FrozenMap, is FrozenList -> this
         is any -> value
@@ -89,24 +86,24 @@ private fun Map<*, *>.stringKeyed(): Map<String, Any?> = this as Map<String, Any
  * A mutable reference to an immutable value, for writing through routes in place:
  * `o["a", 1] = "✅"` is `o.value = o.value.setting(route, "✅")`.
  */
-class any(value: Any? = null) {
+public class any(value: Any? = null) {
 
-    var value: Any? = value.frozen()
+    public var value: Any? = value.frozen()
         set(newValue) {
             field = newValue.frozen()
         }
 
-    operator fun invoke(): Any? = value
+    public operator fun invoke(): Any? = value
 
-    operator fun get(route: Route): Any? = value[route]
+    public operator fun get(route: Route): Any? = value[route]
 
-    operator fun get(vararg route: Any): Any? = value[route.toRoute()]
+    public operator fun get(vararg route: Any): Any? = value[route.toRoute()]
 
-    operator fun set(route: Route, newValue: Any?) {
+    public operator fun set(route: Route, newValue: Any?) {
         value = value.setting(route, newValue)
     }
 
-    operator fun set(vararg route: Any, newValue: Any?) {
+    public operator fun set(vararg route: Any, newValue: Any?) {
         set(route.toRoute(), newValue)
     }
 

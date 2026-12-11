@@ -1,9 +1,11 @@
-sealed interface Location : Comparable<Location> {
-    data class Index(val index: Int) : Location {
+package anysubscripts
+
+public sealed interface Location : Comparable<Location> {
+    public data class Index(val index: Int) : Location {
         override fun toString(): String = index.toString()
     }
 
-    data class Key(val key: String) : Location {
+    public data class Key(val key: String) : Location {
         override fun toString(): String = key
     }
 
@@ -17,33 +19,33 @@ sealed interface Location : Comparable<Location> {
         }
 }
 
-typealias Route = Collection<Location>
+public typealias Route = Collection<Location>
 
-val Location.key: String?
+public val Location.key: String?
     get() = when (this) {
         is Location.Index -> null
         is Location.Key -> key
     }
 
-val Location.index: Int?
+public val Location.index: Int?
     get() = when (this) {
         is Location.Index -> index
         is Location.Key -> null
     }
 
-val Location.description: String
+public val Location.description: String
     get() = when (this) {
         is Location.Key -> key
         is Location.Index -> "$index"
     }
 
-val Location.stringValue: String get() = description
-val Location.intValue: Int? get() = index
+public val Location.stringValue: String get() = description
+public val Location.intValue: Int? get() = index
 
-fun Location(stringValue: String): Location = Location.Key(stringValue)
-fun Location(intValue: Int): Location = Location.Index(intValue)
+public fun Location(stringValue: String): Location = Location.Key(stringValue)
+public fun Location(intValue: Int): Location = Location.Index(intValue)
 
-operator fun Collection<Location>.compareTo(rhs: Collection<Location>): Int =
+public operator fun Collection<Location>.compareTo(rhs: Collection<Location>): Int =
     zip(rhs)
         .firstOrNull { it.first != it.second }
         ?.let {

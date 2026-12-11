@@ -1,40 +1,37 @@
-package tree
+package anysubscripts
 
-import dropFirst
-import lineage
-
-data class Tree<Key, Value>(
+public data class Tree<Key, Value>(
     private var value: Value? = null,
     private var branches: MutableMap<Key, Tree<Key, Value>> = mutableMapOf()
 ) where Key : Comparable<Key> {
 
-    operator fun invoke(): Value? = value
+    public operator fun invoke(): Value? = value
 
-    operator fun invoke(value: Value?) {
+    public operator fun invoke(value: Value?) {
         this.value = value
     }
 
-    operator fun get(vararg route: Key, defaultValue: Value? = null): Value? =
+    public operator fun get(vararg route: Key, defaultValue: Value? = null): Value? =
         get(route.toList(), defaultValue)
 
-    operator fun <Route> get(route: Route, defaultValue: Value? = null): Value? where Route : Collection<Key> =
+    public operator fun <Route> get(route: Route, defaultValue: Value? = null): Value? where Route : Collection<Key> =
         defaultValue?.let {
             getValueWithDefault(route, defaultValue)
         } ?: getValue(route)
 
-    operator fun <Route> set(route: Route, newValue: Value?) where Route : Collection<Key> {
+    public operator fun <Route> set(route: Route, newValue: Value?) where Route : Collection<Key> {
         setValue(route, newValue)
     }
 
-    operator fun set(vararg route: Key, newValue: Value?) {
+    public operator fun set(vararg route: Key, newValue: Value?) {
         set(route.toList(), newValue)
     }
 
-    operator fun set(vararg route: Key, newTree: Tree<Key, Value>?) {
+    public operator fun set(vararg route: Key, newTree: Tree<Key, Value>?) {
         setTree(route.toList(), newTree)
     }
 
-    fun <Route> getTree(
+    public fun <Route> getTree(
         route: Route,
         defaultTree: Tree<Key, Value>? = null
     ): Tree<Key, Value>? where Route : Collection<Key> =
@@ -81,7 +78,7 @@ data class Tree<Key, Value>(
         }
     }
 
-    fun <Route> routes(route: Route): List<List<Key>> where Route : Collection<Key> {
+    public fun <Route> routes(route: Route): List<List<Key>> where Route : Collection<Key> {
         val o = route.lineage.reversed().toMutableList()
         val subTree: Tree<Key, Value>? = getTree(route)
         subTree?.traverse { subRoute: Collection<Key>, _: Value? ->
@@ -90,7 +87,7 @@ data class Tree<Key, Value>(
         return o
     }
 
-    fun traverse(
+    public fun traverse(
         sorted: Boolean = true,
         operation: (route: Collection<Key>, value: Value?) -> Unit
     ) {

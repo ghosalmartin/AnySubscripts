@@ -1,3 +1,5 @@
+package anysubscripts
+
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.toList

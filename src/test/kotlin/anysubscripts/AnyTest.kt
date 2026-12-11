@@ -1,6 +1,5 @@
-package any
+package anysubscripts
 
-import Location
 import org.junit.jupiter.api.Test
 import utils.RandomRoutes
 import kotlin.test.assertEquals

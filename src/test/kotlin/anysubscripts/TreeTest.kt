@@ -1,6 +1,5 @@
-package tree
+package anysubscripts
 
-import Location
 import utils.RandomRoutes
 import utils.not
 import kotlin.test.Test
