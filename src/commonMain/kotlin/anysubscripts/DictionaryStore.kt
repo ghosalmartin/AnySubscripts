@@ -45,8 +45,7 @@ public class DictionaryStore<Key, Value>(
 
     private val data = LinkedHashMap(dictionary)
     private val subscriptions = mutableMapOf<Key, MutableMap<Int, SendChannel<Value?>>>()
-    private val transactionUpdates = mutableMapOf<Int, MutableList<Pair<Key, Value?>>>()
-    private var transactionLevel = 0
+    private val transactions = Transactions<Pair<Key, Value?>>()
     private var count = 0
 
     /** A copy of the whole dictionary. */
@@ -70,15 +69,17 @@ public class DictionaryStore<Key, Value>(
     public suspend fun get(key: Key): Value =
         withContext(serial) { data[key] ?: throw Error.NilAt(key) }
 
-    public suspend fun set(key: Key, value: Value?): Unit =
+    public suspend fun set(key: Key, value: Value?) {
+        val transaction = transactions.current()
         withContext(serial) {
-            if (transactionLevel > 0) {
-                transactionUpdates.getOrPut(transactionLevel) { mutableListOf() } += key to value
+            if (transaction != null) {
+                transaction.updates += key to value
             } else {
                 write(key, value)
                 subscriptions[key]?.values?.forEach { it.trySend(value) }
             }
         }
+    }
 
     public suspend fun batch(updates: Iterable<Pair<Key, Value?>>): Unit =
         withContext(serial) { applyBatch(updates) }
@@ -89,25 +90,10 @@ public class DictionaryStore<Key, Value>(
      * publishes.
      */
     public suspend fun transaction(updates: suspend DictionaryStore<Key, Value>.() -> Unit): Unit =
-        withContext(serial) {
-            transactionLevel += 1
-            try {
-                this@DictionaryStore.updates()
-            } catch (exception: Throwable) {
-                transactionUpdates.remove(transactionLevel)
-                transactionLevel -= 1
-                throw exception
-            }
-            val levelUpdates = transactionUpdates.remove(transactionLevel) ?: mutableListOf()
-            transactionLevel -= 1
-            if (transactionLevel > 0) {
-                transactionUpdates.getOrPut(transactionLevel) { mutableListOf() } += levelUpdates
-            } else {
-                applyBatch(levelUpdates)
-            }
-        }
+        transactions.run(serial, { this.updates() }) { applyBatch(it) }
 
-    public suspend fun transactionLevel(): Int = withContext(serial) { transactionLevel }
+    /** How deeply the calling coroutine is nested in this store's transactions. */
+    public suspend fun transactionLevel(): Int = transactions.current()?.level ?: 0
 
     public suspend fun isInTransaction(): Boolean = transactionLevel() > 0
 

@@ -57,7 +57,7 @@ store.set(Route("way", "to"), mapOf("my" to mapOf("heart" to "💛")))
                                    // streams of `heart` get "💛"
 ```
 
-Transactions apply every `set` inside them as one batch, once, at the end; if the block throws, none of them. They nest, and a `set` or `get` inside one runs straight away rather than deadlocking:
+Transactions apply every `set` inside them as one batch, once, at the end; if the block throws, none of them. They nest, and a `set` or `get` inside one runs straight away rather than deadlocking. A transaction belongs to the coroutine that opened it, and to coroutines it starts: other callers' writes apply as usual, and their transactions stay separate:
 
 ```kotlin
 store.transaction {

@@ -1,6 +1,9 @@
 package anysubscripts
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -10,6 +13,7 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.coroutines.CoroutineContext
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 /** Runs what is dispatched to it only when told to, so a test can cancel a coroutine at an exact point. */
 internal class ManualDispatcher : CoroutineDispatcher() {
@@ -62,5 +66,41 @@ internal class StoreEdgeTest {
         repeat(2) { caller.run(); advanceUntilIdle() }
 
         assertEquals(0, store.subscriptionCount())
+    }
+
+    @Test
+    fun `overlapping transactions from different callers stay separate`() = runTest {
+        val store = store()
+        val a = CompletableDeferred<Unit>()
+        val b = CompletableDeferred<Unit>()
+        val failing = async {
+            runCatching { store.transaction { set(Route("a"), 1); a.await(); throw IllegalStateException("A") } }
+        }
+        advanceUntilIdle()
+        launch { store.transaction { set(Route("b"), 2); b.await() } }
+        advanceUntilIdle()
+        store.set(Route("c"), 3) // outside any transaction: applies straight away
+        assertEquals<Any?>(mapOf("c" to 3), store.get())
+
+        a.complete(Unit)
+        advanceUntilIdle()
+        b.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue(failing.await().isFailure)
+        assertEquals<Any?>(mapOf("c" to 3, "b" to 2), store.get())
+    }
+
+    @Test
+    fun `coroutines started inside a transaction join it`() = runTest {
+        val store = store()
+        store.transaction {
+            coroutineScope {
+                launch { set(Route("a"), 1) }
+                launch { set(Route("b"), 2) }
+            }
+            assertEquals(null, get())
+        }
+        assertEquals<Any?>(mapOf("a" to 1, "b" to 2), store.get())
     }
 }

@@ -12,7 +12,6 @@ import kotlinx.coroutines.withContext
 import kotlin.concurrent.Volatile
 
 public typealias BatchUpdates = MutableList<Pair<Route, Any?>>
-internal typealias TransactionalLevel = Int
 internal typealias ID = Int
 internal typealias Subject = MutableMap<ID, SendChannel<Any?>>
 
@@ -36,8 +35,7 @@ public class Store(dispatcher: CoroutineDispatcher = Dispatchers.Default) {
     @Volatile
     private var data: Any? = null
     private val subscriptions = Tree<Location, Subject>()
-    private val transactionUpdates = mutableMapOf<TransactionalLevel, BatchUpdates>()
-    private var transactionLevel = 0
+    private val transactions = Transactions<Pair<List<Location>, Any?>>()
     private var count = 0
 
     public suspend fun stream(vararg route: Location, bufferingPolicy: BufferingPolicy = BufferingPolicy.Default): Flow<Any?> =
@@ -66,9 +64,10 @@ public class Store(dispatcher: CoroutineDispatcher = Dispatchers.Default) {
     public suspend fun set(route: Route, value: Any?) {
         val route = route.toList()
         val value = value.frozen()
+        val transaction = transactions.current()
         withContext(serial) {
-            if (transactionLevel > 0) {
-                transactionUpdates.getOrPut(transactionLevel) { mutableListOf() } += route to value
+            if (transaction != null) {
+                transaction.updates += route to value
             } else {
                 data = data.setting(route, value)
                 didSet(route, value)
@@ -89,27 +88,11 @@ public class Store(dispatcher: CoroutineDispatcher = Dispatchers.Default) {
     /**
      * Runs [updates] and applies every `set` made inside it as one batch, or none of them if it
      * throws, in which case the exception is rethrown. Transactions nest; only the outermost one
-     * publishes. Other callers can run while [updates] is suspended, and their sets
-     * join the open transaction.
+     * publishes. A transaction belongs to the coroutine that opened it: sets made meanwhile by
+     * other callers apply straight away, and their own transactions stay separate.
      */
     public suspend fun transaction(updates: suspend Store.() -> Unit): Unit =
-        withContext(serial) {
-            transactionLevel += 1
-            try {
-                this@Store.updates()
-            } catch (exception: Throwable) {
-                transactionUpdates.remove(transactionLevel)
-                transactionLevel -= 1
-                throw exception
-            }
-            val levelUpdates = transactionUpdates.remove(transactionLevel) ?: mutableListOf()
-            transactionLevel -= 1
-            if (transactionLevel > 0) {
-                transactionUpdates.getOrPut(transactionLevel) { mutableListOf() } += levelUpdates
-            } else {
-                applyBatch(levelUpdates)
-            }
-        }
+        transactions.run(serial, { this.updates() }) { applyBatch(it) }
 
     /** How many subscriptions are open; for tests. */
     internal suspend fun subscriptionCount(): Int = withContext(serial) {
@@ -118,7 +101,8 @@ public class Store(dispatcher: CoroutineDispatcher = Dispatchers.Default) {
         count
     }
 
-    public suspend fun transactionalLevel(): Int = withContext(serial) { transactionLevel }
+    /** How deeply the calling coroutine is nested in this store's transactions. */
+    public suspend fun transactionalLevel(): Int = transactions.current()?.level ?: 0
 
     // Everything below runs on `serial` and never suspends.
 
