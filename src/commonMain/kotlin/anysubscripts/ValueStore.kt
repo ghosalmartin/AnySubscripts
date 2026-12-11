@@ -35,13 +35,16 @@ public class ValueStore<Value>(initialValue: Value, dispatcher: CoroutineDispatc
         withContext(serial) { value = transform(value) }
 
     /** The current value, then every value [set] after it. Subscribes immediately; collect it once. */
-    public suspend fun stream(bufferingPolicy: BufferingPolicy = BufferingPolicy.Default): Flow<Value> =
-        withContext(serial) {
-            val channel = bufferingPolicy.channel<Value>()
-            channel.trySend(value)
-            val id = ++count
-            subscribers[id] = channel
-            channel.invokeOnClose { scope.launch { subscribers.remove(id) } }
-            channel.consumeAsFlow()
+    public suspend fun stream(bufferingPolicy: BufferingPolicy = BufferingPolicy.Default): Flow<Value> {
+        val channel = bufferingPolicy.channel<Value>()
+        subscribing(channel) {
+            withContext(serial) {
+                channel.trySend(value)
+                val id = ++count
+                subscribers[id] = channel
+                channel.invokeOnClose { scope.launch { subscribers.remove(id) } }
+            }
         }
+        return channel.consumeAsFlow()
+    }
 }

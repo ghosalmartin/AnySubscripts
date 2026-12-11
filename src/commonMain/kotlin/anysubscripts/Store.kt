@@ -47,16 +47,19 @@ public class Store(dispatcher: CoroutineDispatcher = Dispatchers.Default) {
      * Subscribes to [route] immediately: the returned flow starts with
      * the value at [route] when this call ran, then every change after it. It can be collected once.
      */
-    public suspend fun stream(route: Route, bufferingPolicy: BufferingPolicy = BufferingPolicy.Default): Flow<Any?> =
-        withContext(serial) {
-            val route = route.toList()
-            val channel = bufferingPolicy.channel<Any?>()
-            channel.trySend(data[route])
-            val id = ++count
-            subscriptions[route, mutableMapOf()]!![id] = channel
-            channel.invokeOnClose { scope.launch { remove(route, id) } }
-            channel.consumeAsFlow()
+    public suspend fun stream(route: Route, bufferingPolicy: BufferingPolicy = BufferingPolicy.Default): Flow<Any?> {
+        val route = route.toList()
+        val channel = bufferingPolicy.channel<Any?>()
+        subscribing(channel) {
+            withContext(serial) {
+                channel.trySend(data[route])
+                val id = ++count
+                subscriptions[route, mutableMapOf()]!![id] = channel
+                channel.invokeOnClose { scope.launch { remove(route, id) } }
+            }
         }
+        return channel.consumeAsFlow()
+    }
 
     public suspend fun set(vararg route: Location, value: Any?): Unit = set(route.toList(), value)
 
@@ -107,6 +110,13 @@ public class Store(dispatcher: CoroutineDispatcher = Dispatchers.Default) {
                 applyBatch(levelUpdates)
             }
         }
+
+    /** How many subscriptions are open; for tests. */
+    internal suspend fun subscriptionCount(): Int = withContext(serial) {
+        var count = 0
+        subscriptions.traverse { _, subject -> count += subject?.size ?: 0 }
+        count
+    }
 
     public suspend fun transactionalLevel(): Int = withContext(serial) { transactionLevel }
 

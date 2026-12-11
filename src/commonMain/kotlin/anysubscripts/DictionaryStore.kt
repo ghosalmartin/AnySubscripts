@@ -53,15 +53,18 @@ public class DictionaryStore<Key, Value>(
     public suspend fun dictionary(): Map<Key, Value> = withContext(serial) { LinkedHashMap(data) }
 
     /** The value at [key] when this call ran, then every change to it. Collect it once. */
-    public suspend fun stream(key: Key, bufferingPolicy: BufferingPolicy = BufferingPolicy.Default): Flow<Value?> =
-        withContext(serial) {
-            val channel = bufferingPolicy.channel<Value?>()
-            channel.trySend(data[key])
-            val id = ++count
-            subscriptions.getOrPut(key) { mutableMapOf() }[id] = channel
-            channel.invokeOnClose { scope.launch { remove(key, id) } }
-            channel.consumeAsFlow()
+    public suspend fun stream(key: Key, bufferingPolicy: BufferingPolicy = BufferingPolicy.Default): Flow<Value?> {
+        val channel = bufferingPolicy.channel<Value?>()
+        subscribing(channel) {
+            withContext(serial) {
+                channel.trySend(data[key])
+                val id = ++count
+                subscriptions.getOrPut(key) { mutableMapOf() }[id] = channel
+                channel.invokeOnClose { scope.launch { remove(key, id) } }
+            }
         }
+        return channel.consumeAsFlow()
+    }
 
     /** The value at [key]; throws [Error.NilAt] if there is none. */
     public suspend fun get(key: Key): Value =

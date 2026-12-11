@@ -2,6 +2,7 @@ package anysubscripts
 
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.SendChannel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
 
@@ -48,3 +49,17 @@ internal fun <T> Flow<T>.buffer(policy: BufferingPolicy): Flow<T> =
         is BufferingPolicy.BufferingNewest -> buffer(policy.limit, BufferOverflow.DROP_OLDEST)
         is BufferingPolicy.BufferingOldest -> buffer(policy.limit, BufferOverflow.DROP_LATEST)
     }
+
+/**
+ * Runs [register], which subscribes [channel], and closes [channel] if the caller is cancelled or
+ * fails on the way, even after registering: a flow that never reaches the caller can never be
+ * collected, so nothing else would close it.
+ */
+internal suspend inline fun subscribing(channel: SendChannel<*>, register: () -> Unit) {
+    try {
+        register()
+    } catch (e: Throwable) {
+        channel.close()
+        throw e
+    }
+}
