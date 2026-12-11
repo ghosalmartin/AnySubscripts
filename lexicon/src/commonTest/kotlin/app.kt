@@ -3,7 +3,7 @@
 import kotlin.jvm.JvmName
 import lexicon.* // https://github.com/thousandyears/Lexicon
 
-public val app: L_app = L_app("app")
+public val `app`: L_app = L_app("app")
 
 public class L_app(id: String) : L(id), I_app
 public interface I_app : I
