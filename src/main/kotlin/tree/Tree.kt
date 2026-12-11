@@ -109,10 +109,8 @@ data class Tree<Key, Value>(
         operation: (route: Collection<Key>, value: Value?) -> Unit
     ) {
         operation(route, tree.value)
-        tree.branches
-            .entries
-            .apply { if (sorted) sortedWith { t1, t2 -> t1.key.compareTo(t2.key) } }
-            .toList()
+        val branches = tree.branches.entries.toList()
+        (if (sorted) branches.sortedWith { t1, t2 -> t1.key.compareTo(t2.key) } else branches)
             .forEach { (key, tree) ->
                 traverse(sorted = sorted, route = route + listOf(key), tree = tree, operation = operation)
             }
