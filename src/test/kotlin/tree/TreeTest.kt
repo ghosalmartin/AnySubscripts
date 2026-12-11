@@ -129,4 +129,18 @@ internal class TreeTest {
 
         assertEquals(0, traversal.size)
     }
+
+    @Test
+    fun `traverse sorted`() {
+        val tree = Tree<Location, Int>()
+        tree[!"b"] = 1
+        tree[!"a"] = 2
+        tree[!2] = 3
+        tree[!1] = 4
+
+        val routes = mutableListOf<List<Location>>()
+        tree.traverse { route, _ -> routes += route.toList() }
+
+        assertEquals(listOf(emptyList(), listOf(!1), listOf(!2), listOf(!"a"), listOf(!"b")), routes)
+    }
 }
