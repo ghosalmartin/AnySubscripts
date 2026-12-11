@@ -112,12 +112,4 @@ public class any(value: Any? = null) {
     override fun toString(): String = value.toString()
 }
 
-private fun Array<out Any>.toRoute(): Route =
-    map {
-        when (it) {
-            is String -> Location(it)
-            is Int -> Location(it)
-            is Location -> it
-            else -> throw IllegalArgumentException("Only strings, ints and locations are supported in a route")
-        }
-    }
+private fun Array<out Any>.toRoute(): Route = Route(*this)
