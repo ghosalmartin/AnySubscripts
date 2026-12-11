@@ -1,74 +1,60 @@
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.cancelChildren
-import kotlinx.coroutines.channels.actor
-import kotlinx.coroutines.channels.consumeEach
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.yield
 import org.junit.jupiter.api.Test
 import utils.Database
 import utils.RandomRoutes
 import utils.not
-import java.util.concurrent.CountDownLatch
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.test.fail
+import kotlin.time.Duration.Companion.seconds
 
 class PondTest {
 
     @Test
     fun versioning() = runTest {
-        val store = Store()
-        val db = Database(store = store)
-        val gushSource = hashMapOf<String, Pond.GushSource>()
-        val pond = Pond(source = db, gushSources = gushSource)
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val db = Database(dispatcher)
+        val pond = Pond(source = db, dispatcher = dispatcher)
 
-        val route = !listOf("v/2.0/way/to", "my", "heart")
-        store.set(route, "🤍")
+        db.store.set(!listOf("v/2.0/way/to", "my", "heart"), "🤍")
 
         var hearts = ""
-        val latch = CountDownLatch(1)
 
-        val job = launch(Dispatchers.Default) {
-            pond.stream(!listOf("way", "to", "my", "heart"))
-                .collectLatest { heart ->
-                    hearts += heart ?: ""
-
-                    when (heart) {
-                        null, hearts.isEmpty() -> store.set(!listOf("v/1.0/way/to", "my", "heart"), "❤️")
-                        "❤️" -> store.set(!listOf("v/1.0/way/to", "my", "heart"), "💛")
-                        "💛" -> store.set(!listOf("v/1.0/way/to", "my", "heart"), "💚")
-                        "💚" -> db.setVersion("v/2.0/")
-                        "🤍" -> latch.countDown()
-                        else -> throw IllegalStateException("Never Be Game Over!")
-                    }
+        launch {
+            pond.stream(!listOf("way", "to", "my", "heart")).collect { heart ->
+                heart as String?
+                hearts += heart ?: ""
+                when {
+                    heart == null && hearts.isEmpty() -> db.store.set(!listOf("v/1.0/way/to", "my", "heart"), "❤️")
+                    heart == "❤️" -> db.store.set(!listOf("v/1.0/way/to", "my", "heart"), "💛")
+                    heart == "💛" -> db.store.set(!listOf("v/1.0/way/to", "my", "heart"), "💚")
+                    heart == "💚" -> db.setVersion("v/2.0/")
+                    heart == "🤍" -> {}
+                    else -> fail("Unexpected: $heart")
                 }
+            }
         }
-
-        latch.await()
+        advanceUntilIdle()
 
         assertEquals("❤️💛💚🤍", hearts)
-        testScheduler.advanceUntilIdle()
-        assertNull(gushSource["v/1.0/way/to"]?.referenceCount)
-        assertEquals(1, gushSource["v/2.0/way/to"]?.referenceCount)
-        job.cancelAndJoin()
+        assertNull(pond.referenceCount("v/1.0/way/to"))
+        assertEquals(1, pond.referenceCount("v/2.0/way/to"))
+        coroutineContext.cancelChildren()
     }
 
     @Test
     fun `reference counting`() = runTest {
-        val store = Store()
-        val db = Database(store = store)
-        val gushSource = hashMapOf<String, Pond.GushSource>()
-        val pond = Pond(source = db, gushSources = gushSource)
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val db = Database(dispatcher)
+        val pond = Pond(source = db, dispatcher = dispatcher)
 
-        val redRoute = !listOf("way", "to", "red", "heart")
-        val blueRoute = !listOf("way", "to", "blue", "heart")
-
-        store.set(
+        db.store.set(
             !"v/1.0/way/to",
             value = mapOf(
                 "red" to mapOf("heart" to "❤️"),
@@ -76,149 +62,92 @@ class PondTest {
             )
         )
 
-        val latch = CountDownLatch(2)
+        val reds = mutableListOf<Any?>()
+        val blues = mutableListOf<Any?>()
+        val red = launch { pond.stream(!listOf("way", "to", "red", "heart")).collect { reds += it } }
+        val blue = launch { pond.stream(!listOf("way", "to", "blue", "heart")).collect { blues += it } }
+        advanceUntilIdle()
 
-        val red = launch(Dispatchers.Default) {
-            pond.stream(redRoute).collectLatest { heart ->
-                assertEquals("❤️", heart)
-                latch.countDown()
-            }
-        }
+        assertEquals(listOf<Any?>("❤️"), reds)
+        assertEquals(listOf<Any?>("💙"), blues)
+        assertEquals(2, pond.referenceCount("v/1.0/way/to"))
 
-        val blue = launch(Dispatchers.Default) {
-            pond.stream(blueRoute).collectLatest { heart ->
-                assertEquals("💙", heart)
-                latch.countDown()
-            }
-        }
+        red.cancel()
+        advanceUntilIdle()
+        assertEquals(1, pond.referenceCount("v/1.0/way/to"))
 
-        latch.await()
+        blue.cancel()
+        advanceUntilIdle()
+        assertNull(pond.referenceCount("v/1.0/way/to"))
+    }
 
-        assertEquals(2, gushSource["v/1.0/way/to"]?.referenceCount)
+    @Test
+    fun `cancelling grace period`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val db = Database(dispatcher)
+        val pond = Pond(source = db, dispatcher = dispatcher)
+        val route = !listOf("way", "to", "my", "heart")
 
-        red.cancelAndJoin()
-        yield()
+        pond.setCancellingGracePeriod(5.seconds)
 
-        assertEquals(1, gushSource["v/1.0/way/to"]?.referenceCount)
+        val first = launch { pond.stream(route).collect {} }
+        advanceUntilIdle()
+        first.cancel()
+        advanceTimeBy(4.seconds)
+        assertEquals(0, pond.referenceCount("v/1.0/way/to")) // unreferenced, but still in its grace period
 
-        blue.cancelAndJoin()
-        yield()
+        val second = launch { pond.stream(route).collect {} }
+        advanceTimeBy(2.seconds) // past the first grace period's end
+        assertEquals(1, pond.referenceCount("v/1.0/way/to")) // resubscribing kept it alive
 
-        assertNull(gushSource["v/1.0/way/to"]?.referenceCount)
+        second.cancel()
+        advanceUntilIdle()
+        assertNull(pond.referenceCount("v/1.0/way/to"))
     }
 
     @Test
     fun `live mapping update`() = runTest {
-        val store = Store(scope = this)
-        val db = Database(scope = this, store = store)
-        val pond = Pond(scope = this, source = db)
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val db = Database(dispatcher)
+        val pond = Pond(source = db, dispatcher = dispatcher)
 
         val routes = RandomRoutes(
             keys = "abc".map { it.toString() },
-            indices = listOf(1, 2, 3),
+            indices = listOf(),
             keyBias = 1f,
             length = 4..9,
             seed = 7
-        ).generate(500)
+        ).generate(1000).distinct()
 
-        val versions = (1..3).map { it }
-        val latch = CountDownLatch(versions.size)
-
-        val result = Result(scope = this)
-
-        routes.forEach { route ->
-            launch {
-                pond.stream(route).collectLatest {
-                    result.set(route, it as? String)
-                }
-            }
+        for (version in 1..3) {
+            routes.forEach { route -> db.store.set(db.route(route, version), "✅ v$version") }
         }
 
-        versions.forEach { version ->
-            launch {
-                routes.forEach { route ->
-                    val customRoute =
-                        listOf(Location("v/$version.0/${route.take(2).joinToString("/")}")) + route.drop(2)
-                    store.set(customRoute, "✅ v$version")
-                }
-                latch.countDown()
-            }
+        val result = mutableMapOf<Route, String?>()
+        routes.forEach { route ->
+            launch { pond.stream(route).collect { result[route] = it as? String } }
         }
-
-        testScheduler.advanceUntilIdle()
-        latch.await()
+        advanceUntilIdle()
 
         routes.forEach { route ->
-            val v1 = listOf(Location("v/1.0/${route.take(2).joinToString("/")}")) + route.drop(2)
-            val v3 = listOf(Location("v/3.0/${route.take(2).joinToString("/")}")) + route.drop(2)
-
-            val l = store.get(v1) == "✅ v1"
-            val r = store.get(v3) == "✅ v3"
+            val l = db.store.get(db.route(route, 1)) == "✅ v1"
+            val r = db.store.get(db.route(route, 3)) == "✅ v3"
             assertEquals(l, r)
         }
 
-        val v1 = result.get()
-        assertTrue(v1.isNotEmpty())
-        assertTrue(v1.map { it.value }.all { it == "✅ v1" })
+        val v1 = result.toMap()
+        assertEquals(routes.toSet(), v1.keys)
+        assertTrue(v1.values.filterNotNull().isNotEmpty())
+        assertTrue(v1.values.filterNotNull().all { it == "✅ v1" })
 
         result.clear()
-
         db.setVersion("v/3.0/")
+        advanceUntilIdle()
 
-        testScheduler.advanceUntilIdle()
-
-        val v3 = result.get()
-
-        assertTrue(v3.isNotEmpty())
-        assertTrue(v3.map { it.value }.all { it == "✅ v3" })
-
+        val v3 = result.toMap()
         assertEquals(v1.keys, v3.keys)
-
+        assertTrue(v3.values.filterNotNull().isNotEmpty())
+        assertTrue(v3.values.filterNotNull().all { it == "✅ v3" })
         coroutineContext.cancelChildren()
-    }
-
-    private class Result(
-        scope: CoroutineScope = CoroutineScope(Dispatchers.Unconfined),
-        private val values: MutableMap<Route, String> = mutableMapOf(),
-    ) {
-
-        private sealed interface Intent {
-            data class Set(val route: Route, val value: String?, val completableDeferred: CompletableDeferred<Unit>): Intent
-            data class Clear(val completableDeferred: CompletableDeferred<Unit>): Intent
-            data class Get(val completableDeferred: CompletableDeferred<Map<Route, String>>): Intent
-        }
-
-        private val actor = scope.actor<Intent> {
-            consumeEach { intent ->
-                when(intent){
-                    is Intent.Clear -> values.clear().also { intent.completableDeferred.complete(Unit) }
-                    is Intent.Set -> {
-                        if (intent.value != null) {
-                            values[intent.route] = intent.value
-                        } else {
-                            values.remove(intent.route)
-                        }
-                        intent.completableDeferred.complete(Unit)
-                    }
-                    is Intent.Get -> intent.completableDeferred.complete(values)
-                }
-            }
-        }
-
-        suspend fun get() =
-            CompletableDeferred<Map<Route, String>>().apply {
-                actor.send(Intent.Get(this))
-            }.await()
-
-        suspend fun clear() =
-            CompletableDeferred<Unit>().apply {
-                actor.send(Intent.Clear(this))
-            }.await()
-
-        suspend fun set(route: Route, value: String?) {
-            CompletableDeferred<Unit>().apply {
-                actor.send(Intent.Set(route, value, this))
-            }.await()
-        }
     }
 }

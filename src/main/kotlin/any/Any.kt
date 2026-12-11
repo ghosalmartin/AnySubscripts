@@ -35,7 +35,21 @@ data class any(private var internal: Any? = null) {
             else -> this
         }
     } ?: internal
+
+    internal fun snapshot(): any = any(internal.snapshot())
 }
+
+/**
+ * A deep copy that shares no mutable maps or lists with the receiver, so a value handed out of a
+ * `Store` cannot change, or be read mid-change, when the store is written to afterwards.
+ */
+internal fun Any?.snapshot(): Any? =
+    when (this) {
+        is any -> snapshot()
+        is Map<*, *> -> entries.associateTo(LinkedHashMap()) { (key, value) -> key to value.snapshot() }
+        is List<*> -> mapTo(ArrayList(size)) { it.snapshot() }
+        else -> this
+    }
 
 operator fun Any?.invoke(): Any? = (this as? any)?.invoke()
 fun Any?.setThis(any: Any?): Any? = apply { (this as? any)?.setValue(this, null, any) }

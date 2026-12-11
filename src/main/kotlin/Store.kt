@@ -1,210 +1,143 @@
 import any.any
 import any.get
 import any.set
-import kotlinx.coroutines.CompletableDeferred
+import any.snapshot
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.channels.ProducerScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.SendChannel
-import kotlinx.coroutines.channels.actor
-import kotlinx.coroutines.channels.awaitClose
-import kotlinx.coroutines.channels.consumeEach
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.consumeAsFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import tree.Tree
 
 typealias BatchUpdates = MutableList<Pair<Route, Any?>>
 typealias TransactionalLevel = Int
 typealias ID = Int
-typealias Subject = MutableMap<ID, ProducerScope<Any?>>
+typealias Subject = MutableMap<ID, SendChannel<Any?>>
 
-class Store(
-    scope: CoroutineScope = CoroutineScope(Dispatchers.Unconfined),
-    private val transactionUpdates: MutableMap<TransactionalLevel, BatchUpdates> = mutableMapOf(),
-    private val subscriptions: Tree<Location, Subject> = Tree(),
-    private var transactionLevel: Int = 0,
-    private var count: Int = 0,
-) {
-    private sealed interface Intent {
-        data class Set(val route: Route, val value: Any?, val ack: CompletableDeferred<Boolean>) : Intent
-        data class Insert(val route: Route, val completedDeferred: CompletableDeferred<Flow<Any?>>) : Intent
-        data class Batch(val updates: BatchUpdates, val ack: CompletableDeferred<Boolean>) : Intent
-        sealed interface Transaction : Intent {
-            data class IncrementTransactionLevel(val ack: CompletableDeferred<Boolean>) : Transaction
-            data class ProcessTransaction(
-                val ack: CompletableDeferred<Boolean>,
-                val wasSuccess: Boolean,
-            ) : Transaction
-        }
+/**
+ * Routed streams, batch updates and atomic, nestable transactions over an `Any?` tree.
+ *
+ * All state is confined to [serial], which runs one coroutine at a time and is released whenever
+ * that coroutine suspends. That makes the store re-entrant: a `set` or `get`
+ * made from inside a [transaction] runs straight away instead of deadlocking. Nothing that holds
+ * [serial] ever suspends on a subscriber; see [BufferingPolicy].
+ *
+ * Pass a test dispatcher (e.g. `StandardTestDispatcher(testScheduler)`) to make every interleaving
+ * deterministic.
+ */
+class Store(dispatcher: CoroutineDispatcher = Dispatchers.Default) {
 
-        data class Get(val route: Route?, val ack: CompletableDeferred<Any?>) : Intent
-        data class TransactionLevel(val ack: CompletableDeferred<Int>) : Intent
-    }
+    private val serial = dispatcher.limitedParallelism(1)
+    private val scope = CoroutineScope(SupervisorJob() + serial)
 
     private val data: Any? by any()
+    private val subscriptions = Tree<Location, Subject>()
+    private val transactionUpdates = mutableMapOf<TransactionalLevel, BatchUpdates>()
+    private var transactionLevel = 0
+    private var count = 0
 
-    private val actor = scope.actor<Intent> {
-        consumeEach {
-            when (it) {
-                is Intent.Batch -> batchActor.send(it)
-                is Intent.Get -> getActor.send(it)
-                is Intent.Insert -> insertActor.send(it)
-                is Intent.Set -> setActor.send(it)
-                is Intent.Transaction -> transactionActor.send(it)
-                is Intent.TransactionLevel -> transactionLevelActor.send(it)
-            }
+    suspend fun stream(vararg route: Location, bufferingPolicy: BufferingPolicy = BufferingPolicy.Default): Flow<Any?> =
+        stream(route.toList(), bufferingPolicy)
+
+    /**
+     * Subscribes to [route] immediately: the returned flow starts with
+     * the value at [route] when this call ran, then every change after it. It can be collected once.
+     */
+    suspend fun stream(route: Route, bufferingPolicy: BufferingPolicy = BufferingPolicy.Default): Flow<Any?> =
+        withContext(serial) {
+            val route = route.toList()
+            val channel = bufferingPolicy.channel<Any?>()
+            channel.trySend(data[route].snapshot())
+            val id = ++count
+            // `put`, not `[id] =`: the explicit `any.set` import would shadow MutableMap.set.
+            subscriptions[route, mutableMapOf()]!!.put(id, channel)
+            channel.invokeOnClose { scope.launch { remove(route, id) } }
+            channel.consumeAsFlow()
         }
-    }
 
-    private val transactionActor: SendChannel<Intent.Transaction> = scope.actor {
-        consumeEach {
-            when (it) {
-                is Intent.Transaction.IncrementTransactionLevel -> transactionLevel += 1
-                is Intent.Transaction.ProcessTransaction -> {
-                    if (it.wasSuccess) {
-                        val levelUpdates: MutableList<Pair<Collection<Location>, Any?>> =
-                            transactionUpdates.remove(transactionLevel) ?: mutableListOf()
-                        transactionLevel--
-                        if (transactionLevel > 0) {
-                            transactionUpdates.getOrPut(transactionLevel) { mutableListOf() }
-                                .addAll(levelUpdates)
-                        } else {
-                            batch(levelUpdates)
-                        }
-                        it.ack.complete(true)
-                    } else {
-                        transactionUpdates.remove(transactionLevel)
-                        transactionLevel -= 1
-                        it.ack.completeExceptionally(IllegalStateException("Transaction failed"))
-                    }
-                }
-            }
-        }
-    }
+    suspend fun set(vararg route: Location, value: Any?) = set(route.toList(), value)
 
-    private val transactionLevelActor: SendChannel<Intent.TransactionLevel> = scope.actor {
-        consumeEach {
-            it.ack.complete(transactionLevel)
-        }
-    }
-
-    private val getActor: SendChannel<Intent.Get> = scope.actor {
-        consumeEach { intent ->
-            data.also {
-                intent.ack.complete(intent.route?.let { data[it] } ?: data)
-            }
-        }
-    }
-
-    private val insertActor: SendChannel<Intent.Insert> = scope.actor {
-        consumeEach {
-            callbackFlow {
-                val route = it.route
-                send(data[route])
-                count += 1
-                val id = count
-                subscriptions[route, mutableMapOf()]?.put(id, this)
-                awaitClose {
-                    subscriptions[route]?.let {
-                        it.remove(id)
-                        if (it.isEmpty()) {
-                            subscriptions[route] = null as Subject?
-                        }
-                    }
-                }
-            }.apply {
-                it.completedDeferred.complete(this)
-            }
-        }
-    }
-
-    private val batchActor: SendChannel<Intent.Batch> = scope.actor {
-        consumeEach {
-            val routes: MutableSet<Route> = mutableSetOf()
-            it.updates.forEach { (route, value) ->
-                data[route] = value
-                routes += subscriptions.routes(route)
-            }
-            routes.sortedWith { route1, route2 -> route1.compareTo(route2) }
-                .forEach { route ->
-                    subscriptions[route]?.let {
-                        it.values.forEach { it.send(data[route]) }
-                    }
-                }
-            it.ack.complete(true)
-        }
-    }
-
-    private val setActor: SendChannel<Intent.Set> = scope.actor {
-        consumeEach {
-            val (route, value, ack) = it
-            if (transactionLevel == 0) {
-                data[route] = value
-                route.lineage.reversed().forEach { lineage ->
-                    subscriptions[lineage].let { subject ->
-                        subject?.values?.toList()?.forEach {
-                            it.send(data[lineage])
-                        }
-                    }
-                }
-                subscriptions.getTree(route)?.traverse { subRoute, subject ->
-                    subject?.let {
-                        scope.launch {
-                            subject.values.toList().forEach {
-                                it.send(value[subRoute])
-                            }
-                        }
-                    }
-                }
+    suspend fun set(route: Route, value: Any?): Unit =
+        withContext(serial) {
+            val route = route.toList()
+            if (transactionLevel > 0) {
+                transactionUpdates.getOrPut(transactionLevel) { mutableListOf() } += route to value
             } else {
-                transactionUpdates.getOrPut(
-                    key = transactionLevel,
-                    defaultValue = { mutableListOf() }
-                ).add(route to value)
+                data[route] = value
+                didSet(route, value)
             }
-            ack.complete(true)
+        }
+
+    suspend fun batch(updates: List<Pair<Route, Any?>>): Unit =
+        withContext(serial) { applyBatch(updates) }
+
+    suspend fun get(vararg route: Location): Any? = get(route.toList())
+
+    suspend fun get(route: Route? = null): Any? =
+        withContext(serial) { (if (route == null) data else data[route]).snapshot() }
+
+    /**
+     * Runs [updates] and applies every `set` made inside it as one batch, or none of them if it
+     * throws, in which case the exception is rethrown. Transactions nest; only the outermost one
+     * publishes. Other callers can run while [updates] is suspended, and their sets
+     * join the open transaction.
+     */
+    suspend fun transaction(updates: suspend Store.() -> Unit): Unit =
+        withContext(serial) {
+            transactionLevel += 1
+            try {
+                this@Store.updates()
+            } catch (exception: Throwable) {
+                transactionUpdates.remove(transactionLevel)
+                transactionLevel -= 1
+                throw exception
+            }
+            val levelUpdates = transactionUpdates.remove(transactionLevel) ?: mutableListOf()
+            transactionLevel -= 1
+            if (transactionLevel > 0) {
+                transactionUpdates.getOrPut(transactionLevel) { mutableListOf() } += levelUpdates
+            } else {
+                applyBatch(levelUpdates)
+            }
+        }
+
+    suspend fun transactionalLevel(): Int = withContext(serial) { transactionLevel }
+
+    // Everything below runs on `serial` and never suspends.
+
+    private fun didSet(route: List<Location>, value: Any?) {
+        route.lineage.reversed().forEach { ancestor ->
+            subscriptions[ancestor]?.let { notify(it, data[ancestor]) }
+        }
+        subscriptions.getTree(route)?.traverse { subRoute, subject ->
+            subject?.let { notify(it, value[subRoute]) }
         }
     }
 
-    suspend fun stream(vararg route: Location): Flow<Any?> = stream(route.toList())
-    suspend fun stream(route: Route): Flow<Any?> =
-        CompletableDeferred<Flow<Any?>>().apply {
-            actor.send(Intent.Insert(route, this))
-        }.await()
-
-    suspend fun set(vararg location: Location, value: Any?) = set(location.toList(), value)
-    suspend fun set(route: Route, value: Any?) =
-        CompletableDeferred<Boolean>().apply {
-            actor.send(Intent.Set(route, value, this))
-        }.await()
-
-    suspend fun batch(batchUpdates: BatchUpdates): Boolean =
-        CompletableDeferred<Boolean>().apply {
-            actor.send(Intent.Batch(batchUpdates, this))
-        }.await()
-
-    suspend fun get(vararg route: Location) = get(route.toList())
-    suspend fun get(route: Route? = null): Any? =
-        CompletableDeferred<Any?>().apply {
-            actor.send(Intent.Get(route, this))
-        }.await()
-
-    suspend fun transaction(updates: suspend Store.() -> Unit) {
-        CompletableDeferred<Boolean>().apply {
-            actor.send(Intent.Transaction.IncrementTransactionLevel(this))
-            val isSuccessful = try {
-                updates()
-                true
-            } catch (exception: Exception) {
-                false
-            }
-            actor.send(Intent.Transaction.ProcessTransaction(this, isSuccessful))
-        }.await()
+    private fun applyBatch(updates: List<Pair<Route, Any?>>) {
+        val routes = mutableSetOf<List<Location>>()
+        updates.forEach { (route, value) ->
+            data[route] = value
+            routes += subscriptions.routes(route).filter { subscriptions[it] != null }
+        }
+        routes.sortedWith { route1, route2 -> route1.compareTo(route2) }
+            .forEach { route -> subscriptions[route]?.let { notify(it, data[route]) } }
     }
 
-    suspend fun transactionalLevel(): Int =
-        CompletableDeferred<Int>().apply {
-            actor.send(Intent.TransactionLevel(this))
-        }.await()
+    private fun notify(subject: Subject, value: Any?) {
+        val snapshot = value.snapshot()
+        subject.values.forEach { it.trySend(snapshot) }
+    }
+
+    private fun remove(route: List<Location>, id: ID) {
+        val subject = subscriptions[route] ?: return
+        subject.remove(id)
+        if (subject.isEmpty()) {
+            subscriptions[route] = null as Subject?
+        }
+    }
 }

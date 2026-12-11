@@ -1,0 +1,48 @@
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.buffer
+
+/**
+ * How many values a subscriber may fall behind by, and which ones are dropped when it does.
+ * Sending under any policy never suspends, so a slow subscriber can never stall the store that
+ * notifies it.
+ */
+sealed interface BufferingPolicy {
+
+    /** Keep every value. */
+    data object Unbounded : BufferingPolicy
+
+    /** Keep the newest [limit] values, dropping the oldest. */
+    data class BufferingNewest(val limit: Int) : BufferingPolicy {
+        init {
+            require(limit > 0) { "limit must be positive" }
+        }
+    }
+
+    /** Keep the oldest [limit] values, dropping the newest. */
+    data class BufferingOldest(val limit: Int) : BufferingPolicy {
+        init {
+            require(limit > 0) { "limit must be positive" }
+        }
+    }
+
+    companion object {
+        /** Keep only the newest value. */
+        val Default: BufferingPolicy = BufferingNewest(1)
+    }
+}
+
+internal fun <T> BufferingPolicy.channel(): Channel<T> =
+    when (this) {
+        BufferingPolicy.Unbounded -> Channel(Channel.UNLIMITED)
+        is BufferingPolicy.BufferingNewest -> Channel(limit, BufferOverflow.DROP_OLDEST)
+        is BufferingPolicy.BufferingOldest -> Channel(limit, BufferOverflow.DROP_LATEST)
+    }
+
+internal fun <T> Flow<T>.buffer(policy: BufferingPolicy): Flow<T> =
+    when (policy) {
+        BufferingPolicy.Unbounded -> buffer(Channel.UNLIMITED)
+        is BufferingPolicy.BufferingNewest -> buffer(policy.limit, BufferOverflow.DROP_OLDEST)
+        is BufferingPolicy.BufferingOldest -> buffer(policy.limit, BufferOverflow.DROP_LATEST)
+    }
