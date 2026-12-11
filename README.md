@@ -87,7 +87,7 @@ pond.stream(Route("users", "42", "name"))
     .collect { name -> }
 ```
 
-Subscribers to the same document share one stream of it, which is cancelled when the last one leaves (or after `setCancellingGracePeriod`). The geyser can remap a route at any time, for example to another version, and subscribers follow. A failing document fails the streams that depend on it with its error, and `retry` starts it afresh.
+Subscribers to the same document share one stream of it, which is cancelled when the last one leaves (or after `setCancellingGracePeriod`). The geyser can remap a route at any time, for example to another version, and subscribers follow. A failing document fails the streams that depend on it with its error, and `retry` starts it afresh. A document stream that completes ends the streams that depend on it, after their last value, as does mapping a route to `null`.
 
 ## Lexicon tags
 

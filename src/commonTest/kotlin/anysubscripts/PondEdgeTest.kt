@@ -1,0 +1,228 @@
+package anysubscripts
+
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.onCompletion
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.retry
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
+
+/** Leaving, failing and remapping at awkward moments. */
+internal class PondEdgeTest {
+
+    /** A geyser whose mapping and documents the test supplies, counting the document streams being collected. */
+    private class Docs(
+        val mapping: (Route) -> Flow<Pair<String, Route>?> = { flowOf("doc" to it.take(1)) },
+        val gush: (String) -> Flow<Any?>,
+    ) : Geyser<String> {
+        var active = 0
+        override fun stream(gush: String): Flow<Any?> = gush(gush).onStart { active++ }.onCompletion { active-- }
+        override fun source(route: Route) = mapping(route)
+    }
+
+    private fun TestScope.pond(docs: Docs) = Pond(docs, StandardTestDispatcher(testScheduler))
+
+    @Test
+    fun `leaving before the first value releases the document`() = runTest {
+        val docs = Docs(gush = { flow { awaitCancellation() } })
+        val pond = pond(docs)
+        val job = launch { pond.stream(Route("doc", "red")).collect {} }
+        advanceUntilIdle()
+        assertEquals(1, pond.referenceCount("doc"))
+
+        job.cancel()
+        advanceUntilIdle()
+
+        assertNull(pond.referenceCount("doc"))
+        assertEquals(0, docs.active)
+    }
+
+    @Test
+    fun `leaving before the first value releases the document after its grace period`() = runTest {
+        val doc = MutableSharedFlow<Any?>(extraBufferCapacity = 16)
+        val docs = Docs(gush = { doc })
+        val pond = pond(docs)
+        pond.setCancellingGracePeriod(1.seconds)
+        val job = launch { pond.stream(Route("doc", "red")).collect {} }
+        advanceUntilIdle()
+
+        job.cancel()
+        advanceUntilIdle()
+        doc.emit(mapOf("red" to 1))
+        advanceTimeBy(10.seconds)
+        advanceUntilIdle()
+
+        assertNull(pond.referenceCount("doc"))
+        assertEquals(0, docs.active)
+    }
+
+    @Test
+    fun `switching back to a document while another is pending follows the current mapping`() = runTest {
+        val mapping = MutableSharedFlow<Pair<String, Route>?>(replay = 1)
+        val flows = mapOf("A" to MutableSharedFlow<Any?>(extraBufferCapacity = 16), "B" to MutableSharedFlow(extraBufferCapacity = 16))
+        val pond = pond(Docs({ mapping }, { flows.getValue(it) }))
+        val seen = mutableListOf<Any?>()
+        val job = launch { pond.stream(Route("x", "sub", "v"), BufferingPolicy.Unbounded).collect { seen += it } }
+
+        mapping.emit("A" to Route("x")); advanceUntilIdle()
+        flows.getValue("A").emit(mapOf("sub" to mapOf("v" to 1))); advanceUntilIdle()
+        mapping.emit("B" to Route("x", "sub")); advanceUntilIdle()
+        mapping.emit("A" to Route("x")); advanceUntilIdle()
+        flows.getValue("B").emit(mapOf("v" to 2)); advanceUntilIdle()
+
+        assertEquals(1, pond.referenceCount("A"))
+        assertNull(pond.referenceCount("B"))
+        flows.getValue("A").emit(mapOf("sub" to mapOf("v" to 3))); advanceUntilIdle()
+        assertEquals(3, seen.last())
+        job.cancel()
+    }
+
+    @Test
+    fun `switching away and back at the same route keeps the count right`() = runTest {
+        val mapping = MutableSharedFlow<Pair<String, Route>?>(replay = 1)
+        val flows = mapOf("A" to MutableSharedFlow<Any?>(extraBufferCapacity = 16), "B" to MutableSharedFlow(extraBufferCapacity = 16))
+        val pond = pond(Docs({ mapping }, { flows.getValue(it) }))
+        val seen = mutableListOf<Any?>()
+        val job = launch { pond.stream(Route("doc", "v"), BufferingPolicy.Unbounded).collect { seen += it } }
+
+        mapping.emit("A" to Route("doc")); advanceUntilIdle()
+        flows.getValue("A").emit(mapOf("v" to 1)); advanceUntilIdle()
+        mapping.emit("B" to Route("doc")); advanceUntilIdle()
+        mapping.emit("A" to Route("doc")); advanceUntilIdle()
+        flows.getValue("A").emit(mapOf("v" to 2)); advanceUntilIdle()
+        assertEquals(1, pond.referenceCount("A"))
+
+        val other = launch { pond.stream(Route("doc", "w")).collect {} }
+        advanceUntilIdle()
+        assertEquals(2, pond.referenceCount("A"))
+        other.cancel(); advanceUntilIdle()
+        assertEquals(1, pond.referenceCount("A"))
+
+        flows.getValue("A").emit(mapOf("v" to 3)); advanceUntilIdle()
+        assertEquals(listOf<Any?>(1, 2, 3), seen)
+        job.cancel()
+    }
+
+    @Test
+    fun `a subscriber leaving late after a failure does not cancel the retried document`() = runTest {
+        val failure = CompletableDeferred<Unit>()
+        val second = MutableSharedFlow<Any?>(replay = 1, extraBufferCapacity = 16)
+        var attempts = 0
+        val pond = pond(Docs(gush = {
+            attempts += 1
+            if (attempts == 1) flow { emit(mapOf("red" to 1, "blue" to 1)); failure.await(); throw IllegalStateException("gone") } else second
+        }))
+        val late = ManualDispatcher()
+        val reds = mutableListOf<Any?>()
+        val retrying = launch { pond.stream(Route("doc", "red"), BufferingPolicy.Unbounded).retry(1).collect { reds += it } }
+        launch(late) { pond.stream(Route("doc", "blue")).catch { }.collect { } }
+        repeat(20) { late.run(); advanceUntilIdle() }
+        assertEquals(2, pond.referenceCount("doc"))
+
+        second.emit(mapOf("red" to 2))
+        failure.complete(Unit); advanceUntilIdle() // the retrying subscriber holds a fresh document; the other has yet to leave
+        repeat(20) { late.run(); advanceUntilIdle() }
+
+        assertEquals(1, pond.referenceCount("doc"))
+        second.emit(mapOf("red" to 3)); advanceUntilIdle()
+        assertEquals(3, reds.last())
+        retrying.cancel()
+    }
+
+    @Test
+    fun `a timeout inside the document stream fails its subscribers`() = runTest {
+        val pond = pond(Docs(gush = { flow { emit(mapOf("red" to 1)); withTimeout(1000) { awaitCancellation() } } }))
+        val errors = mutableListOf<Throwable>()
+        launch { pond.stream(Route("doc", "red")).catch { errors += it }.collect { } }
+        advanceUntilIdle()
+
+        assertEquals(1, errors.size)
+        assertNull(pond.referenceCount("doc"))
+    }
+
+    @Test
+    fun `a timeout inside the mapping fails the subscriber`() = runTest {
+        val pond = pond(Docs(mapping = { flow { withTimeout(1000) { awaitCancellation() } } }, gush = { flowOf(1) }))
+        val errors = mutableListOf<Throwable>()
+        launch { pond.stream(Route("doc", "red")).catch { errors += it }.collect { } }
+        advanceUntilIdle()
+
+        assertEquals(1, errors.size)
+    }
+
+    @Test
+    fun `one document at two routes is streamed once to both`() = runTest {
+        val doc = MutableSharedFlow<Any?>(extraBufferCapacity = 16)
+        val docs = Docs(gush = { doc })
+        val pond = pond(docs)
+        val a = mutableListOf<Any?>()
+        val b = mutableListOf<Any?>()
+        val first = launch { pond.stream(Route("a", "x")).collect { a += it } }
+        advanceUntilIdle()
+        val second = launch { pond.stream(Route("b", "x")).collect { b += it } }
+        advanceUntilIdle()
+
+        doc.emit(mapOf("x" to 1)); advanceUntilIdle()
+        assertEquals(listOf<Any?>(1), a)
+        assertEquals(listOf<Any?>(1), b)
+        assertEquals(1, docs.active)
+
+        val third = launch { pond.stream(Route("c", "x")).collect {} }
+        advanceUntilIdle()
+        assertEquals(1, pond.store.get(Route("c", "x"))) // a route added later gets the document's current value
+
+        first.cancel(); second.cancel(); third.cancel(); advanceUntilIdle()
+        assertEquals(0, docs.active)
+    }
+
+    @Test
+    fun `a document that completes ends its subscribers with its last value`() = runTest {
+        val pond = pond(Docs(gush = { flowOf(mapOf("red" to 1), mapOf("red" to 2)) }))
+        val reds = mutableListOf<Any?>()
+        val job = launch { pond.stream(Route("doc", "red")).collect { reds += it } }
+        advanceUntilIdle()
+
+        assertTrue(job.isCompleted)
+        assertEquals(2, reds.last())
+        assertNull(pond.referenceCount("doc"))
+    }
+
+    @Test
+    fun `a document that completes without a value ends its subscribers`() = runTest {
+        val pond = pond(Docs(gush = { emptyFlow() }))
+        val reds = mutableListOf<Any?>()
+        val job = launch { pond.stream(Route("doc", "red")).collect { reds += it } }
+        advanceUntilIdle()
+
+        assertTrue(job.isCompleted)
+        assertEquals(listOf<Any?>(null), reds)
+    }
+
+    @Test
+    fun `a failure is delivered as itself`() = runTest {
+        val pond = pond(Docs(gush = { flow { throw IllegalStateException("gone") } }))
+        var error: Throwable? = null
+        launch { pond.stream(Route("doc", "red")).catch { error = it }.collect { } }
+        advanceUntilIdle()
+
+        assertIs<IllegalStateException>(error)
+    }
+}

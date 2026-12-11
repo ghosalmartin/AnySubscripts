@@ -1,6 +1,7 @@
 package anysubscripts
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flow
@@ -79,7 +80,7 @@ internal class PondErrorTest {
         var attempts = 0
         val geyser = Documents(gush = {
             attempts += 1
-            if (attempts == 1) flow { throw IllegalStateException("flaky") } else flowOf(mapOf("red" to "❤️"))
+            if (attempts == 1) flow { throw IllegalStateException("flaky") } else flow { emit(mapOf("red" to "❤️")); awaitCancellation() }
         })
         val pond = Pond(geyser, StandardTestDispatcher(testScheduler))
 
