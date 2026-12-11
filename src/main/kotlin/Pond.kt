@@ -1,204 +1,154 @@
-import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExecutorCoroutineDispatcher
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.asCoroutineDispatcher
-import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.ProducerScope
-import kotlinx.coroutines.channels.SendChannel
-import kotlinx.coroutines.channels.actor
-import kotlinx.coroutines.channels.awaitClose
-import kotlinx.coroutines.channels.consumeEach
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.callbackFlow
-import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.filterNotNull
-import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
-import java.util.concurrent.Executors
+import kotlinx.coroutines.withContext
+import kotlin.time.Duration
 
-typealias Continuation = ProducerScope<Flow<Any?>>
-
-data class Pond<GushID, Source : Geyser<GushID, Flow<Any?>, Flow<Pair<GushID, Route>?>>>(
-    private val scope: CoroutineScope = CoroutineScope(Dispatchers.Unconfined),
+/**
+ * Turns a [Geyser] that streams whole documents ("gushes") into routed streams of any granularity,
+ * sharing one document stream between every subscriber mapped to it and cancelling it when the
+ * last one leaves.
+ *
+ * State is confined to [serial] in the same way as [Store].
+ */
+class Pond<GushID : Any, Source : Geyser<GushID, Flow<Any?>, Flow<Pair<GushID, Route>?>>>(
     private val source: Source,
-    private val store: Store = Store(),
-    private val sourceIDs: HashMap<Route, GushID> = hashMapOf(),
-    private val gushSources: HashMap<GushID, GushSource> = hashMapOf()
+    dispatcher: CoroutineDispatcher = Dispatchers.Default,
+    val store: Store = Store(dispatcher),
 ) {
 
-    private var cancellingGracePeriodInNanoseconds: Long = 0
-        set(value) {
-            field = maxOf(0, value * 1_000_000_000)
-        }
+    private val serial = dispatcher.limitedParallelism(1)
+    private val scope = CoroutineScope(SupervisorJob() + serial)
 
-    data class GushSource(
-        val job: Job,
-        var pendingContinuations: MutableList<PendingContinuation>?,
-        var cancelTimestamp: Long? = 0L,
-        var referenceCount: Int = 0,
+    private var cancellingGracePeriod = Duration.ZERO
+    private val sourceIDs = hashMapOf<List<Location>, GushID>()
+    private val gushSources = hashMapOf<GushID, GushSource>()
+
+    private inner class GushSource(val job: Job, pending: Subscriber) {
+        /** Subscribers waiting for this source's first gush; `null` once it has arrived. */
+        var pending: MutableList<Subscriber>? = mutableListOf(pending)
+        var referenceCount = 0
+        var cancelToken: Any? = null
+    }
+
+    private inner class Subscriber(
+        val route: List<Location>,
+        val bufferingPolicy: BufferingPolicy,
+        val producer: ProducerScope<Any?>,
     ) {
-        constructor(job: Job, pendingContinuation: PendingContinuation) : this(job, mutableListOf(pendingContinuation))
+        /** The source this subscriber currently holds a reference on. */
+        var sourceID: GushID? = null
+        var job: Job? = null
+        var isClosed = false
     }
 
-    data class PendingContinuation(
-        val route: Route,
-        val continuation: Continuation
-    )
+    /** Keeps an unreferenced source alive for [period] in case it is subscribed to again. */
+    suspend fun setCancellingGracePeriod(period: Duration) =
+        withContext(serial) { cancellingGracePeriod = period.coerceAtLeast(Duration.ZERO) }
 
-    private interface Intent {
-        data class Stream(val route: Route, val completableDeferred: CompletableDeferred<Flow<Any?>>) : Intent
-        data class Cancel<GushID>(val id: GushID) : Intent
-        data class Yield<GushID>(
-            val route: Route,
-            val source: GushID,
-            val continuation: Continuation
-        ) : Intent
+    /** How many subscribers hold [id], or `null` if it is not being streamed. */
+    suspend fun referenceCount(id: GushID): Int? = withContext(serial) { gushSources[id]?.referenceCount }
 
-        data class Count<GushID>(val id: GushID, val change: Int) : Intent
-    }
+    fun stream(vararg route: Location, bufferingPolicy: BufferingPolicy = BufferingPolicy.Default): Flow<Any?> =
+        stream(route.toList(), bufferingPolicy)
 
-    private val actor = scope.actor<Intent> {
-        consumeEach {
-            when (it) {
-                is Intent.Stream -> streamActor.send(it)
-                is Intent.Yield<*> -> yieldActor.send(it)
-                is Intent.Count<*> -> countActor.send(it)
-                is Intent.Cancel<*> -> cancelActor.send(it)
+    /**
+     * Streams the value at [route], following the source's mapping of [route] to a gush as it
+     * changes. Ends if the source maps [route] to `null`.
+     */
+    fun stream(route: Route, bufferingPolicy: BufferingPolicy = BufferingPolicy.Default): Flow<Any?> =
+        channelFlow {
+            val subscriber = Subscriber(route.toList(), bufferingPolicy, this)
+            try {
+                var unmapped = false
+                source.source(subscriber.route)
+                    .takeWhile { (it != null).also { mapped -> unmapped = !mapped } }
+                    .filterNotNull()
+                    .collect { (id, srcRoute) -> withContext(serial) { onSource(id, srcRoute.toList(), subscriber) } }
+                if (!unmapped) awaitCancellation()
+            } finally {
+                withContext(NonCancellable + serial) { close(subscriber) }
             }
+        }.buffer(bufferingPolicy)
+
+    // Everything below runs on `serial`.
+
+    private fun onSource(id: GushID, srcRoute: List<Location>, subscriber: Subscriber) {
+        if (subscriber.isClosed) return
+        val current = sourceIDs[srcRoute]
+        if (current == id) {
+            val pending = gushSources.getValue(id).pending
+            if (pending != null) pending += subscriber else yield(subscriber, id)
+            return
         }
-    }
-    private val streamActor: SendChannel<Intent.Stream> = scope.actor {
-        consumeEach { intent ->
-            callbackFlow {
-                val job = scope.launch {
-                    source.source(intent.route).filterNotNull().collectLatest { (srcID, srcRoute) ->
-                        val id = sourceIDs[srcRoute]
-
-                        if (id == srcID) {
-                            val gushSource = gushSources[srcID]
-
-                            if (gushSource?.pendingContinuations != null) {
-                                gushSource.pendingContinuations?.add(
-                                    PendingContinuation(
-                                        route = intent.route,
-                                        continuation = this@callbackFlow
-                                    )
-                                )
-                            } else {
-                                yield(intent.route, srcID, this@callbackFlow)
-                            }
-                            return@collectLatest
-                        }
-
-                        id?.let { cancel(it) }
-
-                        val job = scope.launch {
-                            source.stream(srcID).collectLatest { gush ->
-                                store.set(srcRoute, gush)
-                                gushSources[srcID]?.let { gushSource ->
-                                    gushSource.pendingContinuations?.let { pendingContinuations ->
-                                        val pending = pendingContinuations.toList()
-                                        gushSource.pendingContinuations = null
-                                        pending.forEach { (route, continuation) ->
-                                            yield(route, srcID, continuation)
-                                        }
-                                    }
-                                } ?: return@collectLatest
-                            }
-                        }
-                        sourceIDs[srcRoute] = srcID
-                        gushSources[srcID] = GushSource(
-                            job = job,
-                            pendingContinuation = PendingContinuation(
-                                route = intent.route,
-                                continuation = this@callbackFlow
-                            ),
-                        )
-                    }
-                }
-                awaitClose {
-                    job.cancel()
-                }
-            }.flatMapLatest { it }.also { intent.completableDeferred.complete(it) }
+        if (current != null) cancel(current)
+        val job = scope.launch {
+            source.stream(id).collect { gush -> onGush(id, srcRoute, gush) }
         }
+        sourceIDs[srcRoute] = id
+        gushSources[id] = GushSource(job, subscriber)
     }
 
-    private val yieldActor: SendChannel<Intent.Yield<*>> = scope.actor {
-        consumeEach { (route, source, continuation) ->
-            continuation.send(
-                callbackFlow {
-                    count(source as GushID, +1)
-                    val job = scope.launch {
-                        store.stream(route).collectLatest {
-                            this@callbackFlow.send(it)
-                        }
-                    }
-
-                    awaitClose {
-                        job.cancel()
-                        scope.launch {
-                            count(source as GushID, -1)
-                        }
-                    }
-                }
-            )
-        }
+    private suspend fun onGush(id: GushID, srcRoute: List<Location>, gush: Any?) {
+        store.set(srcRoute, gush)
+        val gushSource = gushSources[id] ?: return
+        val pending = gushSource.pending ?: return
+        gushSource.pending = null
+        pending.forEach { yield(it, id) }
     }
 
-    private val countActor: SendChannel<Intent.Count<*>> = scope.actor {
-        consumeEach { (id, change) ->
-            gushSources[id]?.let {
-                val result = it.referenceCount + change
-                val gushId = id as GushID
-                when {
-                    result > 0 -> {
-                        it.referenceCount = result
-                        it.cancelTimestamp = null
-                    }
-                    cancellingGracePeriodInNanoseconds > 0 -> {
-                        it.cancelTimestamp = System.currentTimeMillis()
-
-                        scope.launch {
-                            val t = it.cancelTimestamp
-                            val sleep = cancellingGracePeriodInNanoseconds
-                            delay(sleep)
-                            if (it.cancelTimestamp == t) {
-                                cancel(gushId)
-                            }
-                        }
-                    }
-                    else -> cancel(gushId)
-                }
+    /** Points [subscriber] at [id] and, the first time, starts forwarding its route from [store]. */
+    private fun yield(subscriber: Subscriber, id: GushID) {
+        if (subscriber.isClosed) return
+        if (subscriber.sourceID != id) {
+            count(id, +1)
+            subscriber.sourceID?.let { count(it, -1) }
+            subscriber.sourceID = id
+        }
+        if (subscriber.job == null) {
+            subscriber.job = subscriber.producer.launch {
+                store.stream(subscriber.route, subscriber.bufferingPolicy).collect { subscriber.producer.send(it) }
             }
         }
     }
 
-    private val cancelActor: SendChannel<Intent.Cancel<*>> = scope.actor {
-        consumeEach { (id) ->
-            gushSources.remove(id)?.job?.cancelAndJoin()
+    private fun close(subscriber: Subscriber) {
+        subscriber.isClosed = true
+        subscriber.job?.cancel()
+        subscriber.sourceID?.let { count(it, -1) }
+        subscriber.sourceID = null
+    }
+
+    private fun count(id: GushID, change: Int) {
+        val gushSource = gushSources[id] ?: return
+        gushSource.referenceCount = maxOf(0, gushSource.referenceCount + change)
+        when {
+            gushSource.referenceCount > 0 -> gushSource.cancelToken = null
+            cancellingGracePeriod > Duration.ZERO -> {
+                val token = Any()
+                gushSource.cancelToken = token
+                scope.launch {
+                    delay(cancellingGracePeriod)
+                    if (gushSources[id] === gushSource && gushSource.cancelToken === token) cancel(id)
+                }
+            }
+            else -> cancel(id)
         }
     }
 
-    private suspend fun yield(route: Route, source: GushID, continuation: ProducerScope<Flow<Any?>>) {
-        actor.send(Intent.Yield(route, source, continuation))
+    private fun cancel(id: GushID) {
+        gushSources.remove(id)?.job?.cancel()
+        sourceIDs.values.removeAll { it == id }
     }
-
-    suspend fun stream(route: Route): Flow<Any?> =
-        CompletableDeferred<Flow<Any?>>().apply {
-            actor.send(Intent.Stream(route, this))
-        }.await()
-
-    private suspend fun count(id: GushID, change: Int) {
-        actor.send(Intent.Count(id, change))
-    }
-
-    private suspend fun cancel(id: GushID) {
-        actor.send(Intent.Cancel(id))
-    }
-
 }

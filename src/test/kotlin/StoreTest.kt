@@ -1,102 +1,100 @@
 import any.get
 import any.invoke
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.cancelChildren
-import kotlinx.coroutines.flow.collectIndexed
-import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.flow.transformWhile
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.assertThrows
 import utils.RandomRoutes
 import utils.not
-import java.util.concurrent.CountDownLatch
-import kotlin.coroutines.cancellation.CancellationException
 import kotlin.test.assertEquals
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.test.fail
 
 internal class StoreTest {
 
+    /** A store whose every interleaving is decided by the test scheduler. */
+    private fun TestScope.store() = Store(StandardTestDispatcher(testScheduler))
+
     @Test
-    fun stream() {
-        assertThrows<CancellationException> {
-            runTest {
-                val store = Store()
-                val route = !listOf("way", "to", "my", "heart")
+    fun stream() = runTest {
+        val store = store()
+        val route = !listOf("way", "to", "my", "heart")
 
-                store.set(route, "?")
+        store.set(route, "?")
 
-                store.stream(route)
-                    .collectLatest {
-                        when (it) {
-                            "?" -> store.set(route, "❤️")
-                            "❤️" -> store.set(route, "💛")
-                            "💛" -> store.set(route, "💚")
-                            "💚" -> cancel("Never Be Game Over!")
-                            else -> throw IllegalArgumentException("What else is in there? $it")
-                        }
-                    }
+        val hearts = store.stream(route)
+            .onEach {
+                when (it) {
+                    "?" -> store.set(route, "❤️")
+                    "❤️" -> store.set(route, "💛")
+                    "💛" -> store.set(route, "💚")
+                    "💚" -> {}
+                    else -> fail("What else is in there? $it")
+                }
             }
-        }
+            .transformWhile { emit(it); it != "💚" }
+            .toList()
+
+        assertEquals(listOf("?", "❤️", "💛", "💚"), hearts)
     }
 
     @Test
-    fun `update upstream`() {
-        assertThrows<CancellationException> {
-            runTest {
-                val store = Store()
+    fun `update upstream`() = runTest {
+        val store = store()
+        val route = !listOf("a", 2, "c")
+        val parent = !listOf("a", 2)
 
-                val listOfKeys = listOf("a", 2, "c")
-                val route = !listOfKeys
-                val routeMinusLast = !listOfKeys.dropLast(1)
+        store.set(route, "?")
 
-                store.set(route, "?")
-
-                store.stream(route)
-                    .collectLatest {
-                        when (it) {
-                            "?" -> store.set(routeMinusLast, mutableMapOf("c" to "❤️"))
-                            "❤️" -> store.set(routeMinusLast, mutableMapOf("c" to "💛"))
-                            "💛" -> store.set(routeMinusLast, mutableMapOf("c" to "💚"))
-                            "💚" -> cancel("Never Be Game Over!")
-                            else -> throw IllegalArgumentException("What else is in there? $it")
-                        }
-                    }
+        val hearts = store.stream(route)
+            .onEach {
+                when (it) {
+                    "?" -> store.set(parent, mutableMapOf("c" to "❤️"))
+                    "❤️" -> store.set(parent, mutableMapOf("c" to "💛"))
+                    "💛" -> store.set(parent, mutableMapOf("c" to "💚"))
+                    "💚" -> {}
+                    else -> fail("What else is in there? $it")
+                }
             }
-        }
+            .transformWhile { emit(it); it != "💚" }
+            .toList()
+
+        assertEquals(listOf("?", "❤️", "💛", "💚"), hearts)
     }
 
     @Test
-    fun `update downstream`() {
-        assertThrows<CancellationException> {
-            runTest {
-                val store = Store()
+    fun `update downstream`() = runTest {
+        val store = store()
+        val route = !listOf("a", 2, "c")
+        val parent = !listOf("a", 2)
 
-                val listOfKeys = listOf("a", 2, "c")
-                val route = !listOfKeys
-                val routeMinusLast = !listOfKeys.dropLast(1)
+        store.set(route, "?")
 
-                store.set(route, "?")
-
-                store.stream(routeMinusLast)
-                    .map { mapOf(listOfKeys.last() to it["c"]) }
-                    .collectLatest {
-                        when (it) {
-                            mapOf("c" to "?") -> store.set(route, "❤️")
-                            mapOf("c" to "❤️") -> store.set(route, "💛")
-                            mapOf("c" to "💛") -> store.set(route, "💚")
-                            mapOf("c" to "💚") -> cancel("Never Be Game Over!")
-                            else -> throw IllegalArgumentException("What else is in there? $it")
-                        }
-                    }
+        val hearts = store.stream(parent)
+            .map { it["c"] }
+            .onEach {
+                when (it) {
+                    "?" -> store.set(route, "❤️")
+                    "❤️" -> store.set(route, "💛")
+                    "💛" -> store.set(route, "💚")
+                    "💚" -> {}
+                    else -> fail("What else is in there? $it")
+                }
             }
-        }
+            .transformWhile { emit(it); it != "💚" }
+            .toList()
+
+        assertEquals(listOf("?", "❤️", "💛", "💚"), hearts)
     }
 
     @Test
@@ -109,39 +107,22 @@ internal class StoreTest {
             seed = 4
         ).generate(10000)
 
-        val o = Store(scope = this)
-        val o2 = Store(scope = this)
-
+        val o = store()
+        val o2 = store()
         val route = !listOf("b", "b")
 
         var countO = 0
         var countO2 = 0
-
         var result: Any? = null
 
-        val latch = CountDownLatch(1)
-
+        launch { o.stream(route, BufferingPolicy.Unbounded).collect { countO += 1 } }
         launch {
-            o.stream(route)
-                .collectLatest {
-                    countO += 1
-                }
-        }
-
-        launch {
-            o2.stream(route)
-                .collectLatest {
-                    countO2 += 1
-                    result = it
-                    it?.let { latch.countDown() }
-                }
-        }
-
-        val expectedNumberOfRoutes = routes
-            .filter {
-                it.elementAtOrNull(0)?.stringValue == "b" &&
-                        it.elementAtOrNull(1)?.stringValue == "b"
+            o2.stream(route, BufferingPolicy.Unbounded).collect {
+                countO2 += 1
+                result = it
             }
+        }
+        advanceUntilIdle()
 
         val updates: BatchUpdates = routes.map {
             o.set(it, "✅")
@@ -149,45 +130,28 @@ internal class StoreTest {
         }.toMutableList()
 
         o2.batch(updates)
+        advanceUntilIdle()
 
-        latch.await()
+        assertEquals(o.get(), o2.get())
+        assertEquals(o.get(route), result)
 
-        val original = o.get()
-        val copy = o2.get()
-
-        assertEquals(original, copy)
-
-        val originalRouted = o.get(route)
-        val copyRouted = result
-
-        assertEquals(originalRouted, copyRouted)
-
-        assertEquals(2, countO2)
-        assertEquals(expectedNumberOfRoutes.size, countO)
+        val routesUnderRoute = routes.count { it.take(2) == route }
+        assertEquals(1 + routesUnderRoute, countO) // initial nil, then every set under the route
+        assertEquals(2, countO2) // initial nil, then the batch
         coroutineContext.cancelChildren()
     }
 
     @Test
     fun transactions() = runTest {
-        val o = Store()
-        val latch = CountDownLatch(1)
-
+        val o = store()
         val routeToX = listOf(!"x")
         val routeToY = listOf(!"y")
         val routeToZ = listOf(!"z")
 
-        val job = launch(Dispatchers.Default) {
-            o.stream(routeToX).collectIndexed { index, value ->
-                when (index) {
-                    0 -> assertNull(value)
-                    1 -> assertEquals(3, value).also { latch.countDown() }
-                    else -> fail()
-                }
-            }
-        }
+        val xs = mutableListOf<Any?>()
+        launch { o.stream(routeToX, BufferingPolicy.Unbounded).collect { xs += it } }
+        advanceUntilIdle()
 
-        (1..2).apply {
-        }
         o.transaction {
             set(routeToX, 1)
             set(routeToY, 1)
@@ -209,18 +173,16 @@ internal class StoreTest {
                 }
             }
         }
+        advanceUntilIdle()
 
-        latch.await()
-        job.cancelAndJoin()
-
-        val data = o.get()
-
-        assertEquals(mapOf("x" to 3, "y" to 3), data())
+        assertEquals(listOf<Any?>(null, 3), xs)
+        assertEquals(mapOf("x" to 3, "y" to 3), o.get()())
+        coroutineContext.cancelChildren()
     }
 
     @Test
     fun `transaction level`() = runTest {
-        val o = Store()
+        val o = store()
         o.transaction {
             assertEquals(1, transactionalLevel())
 
@@ -240,6 +202,7 @@ internal class StoreTest {
                 }
             }
         }
+        assertEquals(0, o.transactionalLevel())
     }
 
     @Test
@@ -252,40 +215,26 @@ internal class StoreTest {
             seed = 4
         ).generate(1000)
 
-        val o = Store()
-        val o2 = Store()
-
-        val jobs = mutableListOf<Job>()
-        val latch = CountDownLatch(1)
-        var count = 0
+        val o = store()
+        val o2 = store()
 
         routes.forEach { route ->
-            jobs += launch(Dispatchers.Default) {
-                o.stream(route)
-                    .collectLatest {
-                        o2.set(route, it)
-                        count += 1
-                        if (count == routes.size) {
-                            latch.countDown()
-                        }
-                    }
+            launch {
+                o.stream(route, BufferingPolicy.Unbounded)
+                    .filterIsInstance<String>()
+                    .collect { o2.set(route, it) }
             }
         }
+        advanceUntilIdle()
 
-        routes.forEach { route ->
-            o.set(route, "✅")
-        }
+        routes.forEach { route -> o.set(route, "✅") }
+        advanceUntilIdle()
 
-        latch.await()
-
-        jobs.map { it.cancelAndJoin() }
-
-        val original = o.get()
-        val copy = o2.get()
-
-        assertEquals(original, copy)
+        assertEquals(o.get(), o2.get())
+        coroutineContext.cancelChildren()
     }
 
+    /** Deliberately on real threads: two writers race, and every round must still agree. */
     @Test
     fun `thread safety`() = runTest {
         val f: (String) -> List<Route> = { alphabet ->
@@ -301,31 +250,16 @@ internal class StoreTest {
         val high = f("AB")
         val low = f("ab")
 
-        val o = Store()
-
+        val o = Store(Dispatchers.Default)
         val results = mutableListOf<Any?>()
 
-        val jobs = mutableListOf<Job>()
-
-        (0..10).forEach {
-            val latch = CountDownLatch(2)
-
-            jobs += launch(Dispatchers.Default) {
-                high.forEach { o.set(it, "✅") }
-                latch.countDown()
-            }
-
-            jobs += launch(Dispatchers.Default) {
-                low.forEach { o.set(it, "✅") }
-                latch.countDown()
-            }
-
-            latch.await()
-
+        repeat(10) {
+            listOf(high, low)
+                .map { routes -> launch(Dispatchers.Default) { routes.forEach { o.set(it, "✅") } } }
+                .joinAll()
             results += o.get()
         }
 
-        jobs.map { it.cancelAndJoin() }
-        assertTrue { results.dropFirst.all { it == results.first() } }
+        assertTrue(results.drop(1).all { it == results.first() })
     }
 }
