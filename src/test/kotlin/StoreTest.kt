@@ -1,5 +1,4 @@
 import any.get
-import any.invoke
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.map
@@ -175,7 +174,7 @@ internal class StoreTest {
         advanceUntilIdle()
 
         assertEquals(listOf<Any?>(null, 3), xs)
-        assertEquals(mapOf("x" to 3, "y" to 3), o.get()())
+        assertEquals(mapOf("x" to 3, "y" to 3), o.get())
         coroutineContext.cancelChildren()
     }
 
