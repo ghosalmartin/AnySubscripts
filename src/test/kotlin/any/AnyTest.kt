@@ -1,5 +1,6 @@
 package any
 
+import Location
 import org.junit.jupiter.api.Test
 import utils.RandomRoutes
 import kotlin.test.assertEquals
@@ -18,8 +19,8 @@ class AnyTest {
         o = emptyList<Any?>()
         o = emptyMap<Any?, Any?>()
 
-        o = "👋"
-        assertEquals("👋", o())
+        o[emptyList<Location>()] = "👋"
+        assertEquals("👋", o[emptyList<Location>()])
 
         o["one"] = 1
         assertEquals(1, o["one"])
@@ -37,7 +38,26 @@ class AnyTest {
         assertNull(o["one"])
 
         o["one", "two"] = null
-        assertNull(o())
+        assertNull(o[emptyList<Location>()])
+    }
+
+    @Test
+    fun `missing route reads as null`() {
+        val o: Any? by any()
+        o["a", "b"] = 1
+
+        assertNull(o["x", "a"]) // must not restart from the root at "a"
+        assertNull(o["a", 0, "b"])
+    }
+
+    @Test
+    fun `conflicting container is replaced`() {
+        val o: Any? by any()
+        o[1, "d"] = "map"
+        o[1, 2] = "list"
+
+        assertEquals("list", o[1, 2])
+        assertNull(o[1, "d"])
     }
 
     @Test
@@ -81,6 +101,29 @@ class AnyTest {
         }.also {
             println(it)
         }
+    }
+
+    @Test
+    fun `get performance`() {
+        val routes = RandomRoutes(
+            keys = "abcde".map { it.toString() },
+            indices = listOf(1, 2, 3),
+            keyBias = 0.8f,
+            length = 5..20,
+            seed = 4
+        ).generate(10000)
+
+        val o: Any? by any()
+        routes.forEach { route -> o[route] = "✅" }
+
+        var p: Any? = null
+        measureTime {
+            routes.forEach { route -> p = o[route] }
+        }.also {
+            println(it)
+        }
+
+        assertEquals("✅", p)
     }
 
     @Test

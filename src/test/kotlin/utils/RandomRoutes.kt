@@ -24,9 +24,9 @@ class RandomRoutes(
         val count = random.nextInt(from = 0, until = upper - lower + 1) + lower
         return (0 until count).mapNotNull {
             if (random.nextFloat() < keyBias) {
-                random.randomElement(keys)?.run { Location.Key(this) }
+                random.randomElement(keys)?.let { Location.Key(it) }
             } else {
-                random.randomElement(indices)?.run { Location.Index(it) }
+                random.randomElement(indices)?.let { Location.Index(it) }
             }
         }
     }

@@ -2,6 +2,7 @@ package any
 
 import Location
 import Route
+import dropFirst
 import kotlin.reflect.KProperty
 
 val Any?.recursivelyFlatMapped get(): Any? = (this as any).invoke()?.let { Any(it) }
@@ -86,14 +87,25 @@ operator fun Any?.get(route: Route): Any? =
         item[location]
     }
 
+/**
+ * The child at the first location is updated as a value and then written back, so a key replaces
+ * a list with a map (and an index a map with a list), and a container left empty is removed all
+ * the way up.
+ */
 operator fun Any?.set(route: Route, newValue: Any?) {
-    // This entire set is a massive mess
-    val parent = getOrCreate((route as List).dropLast(1))
-    parent[route.last()] = newValue
-    if ((parent as? any)() == null) {
-        val grandParent = get(route.dropLast(2))
-        grandParent[route[route.lastIndex - 1]] = null
+    if (route.isEmpty()) {
+        setThis(newValue)
+        return
     }
+    val first = route.first()
+    val rest = route.dropFirst
+    if (rest.isEmpty()) {
+        this[first] = newValue
+        return
+    }
+    val child = any().apply { setThis(this@set[first]) }
+    child[rest] = newValue
+    this[first] = child.delegate
 }
 
 operator fun Any?.get(fork: Location): Any? =
@@ -148,47 +160,8 @@ operator fun Any?.set(index: Int, newValue: Any?) {
     }
 }
 
-private fun Any?.getOrCreate(index: Int): Any? {
-    val root = delegate as? Collection<Any>
-    return if (root?.indices?.contains(index) == true) {
-        root.elementAtOrNull(index)
-    } else {
-        val thatLevel = any()
-        this[index] = thatLevel
-        thatLevel
-    }
-}
-
-private fun Any?.getOrCreate(fork: Location): Any? =
-    when (fork) {
-        is Location.Key -> getOrCreate(fork.key)
-        is Location.Index -> getOrCreate(fork.index)
-    }
-
-private fun Any?.getOrCreate(key: String): Any? {
-    val root = delegate as? Map<String, Any>
-    return if (root?.containsKey(key) == true) {
-        root[key]
-    } else {
-        val thatLevel = any()
-        this[key] = thatLevel
-        thatLevel
-    }
-}
-
-private fun Any?.getOrCreate(route: Route): Any? =
-    accumulateRoute(route) { item, location ->
-        item.getOrCreate(location)
-    }
-
 private fun Any?.accumulateRoute(route: Route, get: (Any?, Location) -> Any?) =
-    if (route.isEmpty()) {
-        this
-    } else {
-        route.fold(null as Any?) { accumulator, location ->
-            get(accumulator ?: this, location)
-        }
-    }
+    route.fold(if (this is any) delegate else this) { accumulator, location -> get(accumulator, location) }
 
 private val Any?.anyOrNull: Any?
     get() =
