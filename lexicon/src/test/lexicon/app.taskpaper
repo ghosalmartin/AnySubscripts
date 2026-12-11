@@ -1,0 +1,10 @@
+app:
+	document:
+		editor:
+			text:
+		title:
+	screen:
+		home:
+		+ app.screen
+		settings:
+		+ app.screen
