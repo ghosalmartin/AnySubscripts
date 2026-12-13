@@ -103,4 +103,50 @@ internal class StoreEdgeTest {
         }
         assertEquals<Any?>(mapOf("a" to 1, "b" to 2), store.get())
     }
+
+    @Test
+    fun `turning a map into a list tells what was in the map`() = runTest {
+        val store = store()
+        store.set(Route("a", "k"), 1)
+        val seen = mutableListOf<Any?>()
+        val job = launch { store.stream(Route("a", "k"), BufferingPolicy.Unbounded).collect { seen += it } }
+        advanceUntilIdle()
+
+        store.set(Route(Location.Key("a"), Location.Index(0)), "x")
+        advanceUntilIdle()
+
+        assertEquals(listOf<Any?>(1, null), seen)
+        job.cancel()
+    }
+
+    @Test
+    fun `turning a list into a map in a batch tells what was in the list`() = runTest {
+        val store = store()
+        store.set(Route(Location.Key("a"), Location.Index(0)), "x")
+        val seen = mutableListOf<Any?>()
+        val untouched = mutableListOf<Any?>()
+        val job = launch { store.stream(Route(Location.Key("a"), Location.Index(0)), BufferingPolicy.Unbounded).collect { seen += it } }
+        val other = launch { store.stream(Route("b"), BufferingPolicy.Unbounded).collect { untouched += it } }
+        advanceUntilIdle()
+
+        store.batch(listOf(Route("a", "k") to 1))
+        advanceUntilIdle()
+
+        assertEquals(listOf<Any?>("x", null), seen)
+        assertEquals(listOf<Any?>(null), untouched)
+        job.cancel()
+        other.cancel()
+    }
+
+    @Test
+    fun `a route nobody streams any more is forgotten`() = runTest {
+        val store = store()
+        val job = launch { store.stream(Route("a", "b", "c")).collect {} }
+        advanceUntilIdle()
+        job.cancel()
+        advanceUntilIdle()
+
+        assertEquals(0, store.subscriptionCount())
+        assertEquals(null, store.subscriptionTree().getTree(listOf(Location.Key("a"))))
+    }
 }

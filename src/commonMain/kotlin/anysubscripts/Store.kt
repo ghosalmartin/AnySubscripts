@@ -4,6 +4,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.SendChannel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.consumeAsFlow
@@ -43,9 +44,17 @@ public class Store(dispatcher: CoroutineDispatcher = Dispatchers.Default) {
 
     /**
      * Subscribes to [route] immediately: the returned flow starts with
-     * the value at [route] when this call ran, then every change after it. It can be collected once.
+     * the value at [route] when this call ran, then every change after it. It can be collected once, and must be: the
+     * subscription ends when its collection does, so a flow that is never collected keeps it open.
      */
-    public suspend fun stream(route: Route, bufferingPolicy: BufferingPolicy = BufferingPolicy.Default): Flow<Any?> {
+    public suspend fun stream(route: Route, bufferingPolicy: BufferingPolicy = BufferingPolicy.Default): Flow<Any?> =
+        open(route, bufferingPolicy).consumeAsFlow()
+
+    /**
+     * Subscribes [route] as [stream] does, giving the channel itself: closing it ends the subscription once the values
+     * already in it have been received.
+     */
+    internal suspend fun open(route: Route, bufferingPolicy: BufferingPolicy): Channel<Any?> {
         val route = route.toList()
         val channel = bufferingPolicy.channel<Any?>()
         subscribing(channel) {
@@ -56,21 +65,26 @@ public class Store(dispatcher: CoroutineDispatcher = Dispatchers.Default) {
                 channel.invokeOnClose { scope.launch { remove(route, id) } }
             }
         }
-        return channel.consumeAsFlow()
+        return channel
     }
 
     public suspend fun set(vararg route: Location, value: Any?): Unit = set(route.toList(), value)
 
-    public suspend fun set(route: Route, value: Any?) {
+    public suspend fun set(route: Route, value: Any?): Unit = set(route, value, transactions.current())
+
+    /** Sets [route] straight away, whatever transaction the caller is in; for writes made on others' behalf. */
+    internal suspend fun setOutsideTransactions(route: Route, value: Any?): Unit = set(route, value, null)
+
+    private suspend fun set(route: Route, value: Any?, transaction: Transactions<Pair<List<Location>, Any?>>.Open?) {
         val route = route.toList()
         val value = value.frozen()
-        val transaction = transactions.current()
         withContext(serial) {
             if (transaction != null) {
                 transaction.updates += route to value
             } else {
+                val before = data
                 data = data.setting(route, value)
-                didSet(route, value)
+                didSet(route, value, before)
             }
         }
     }
@@ -101,28 +115,64 @@ public class Store(dispatcher: CoroutineDispatcher = Dispatchers.Default) {
         count
     }
 
+    /** The subscriptions themselves; for tests. */
+    internal suspend fun subscriptionTree(): Tree<Location, Subject> = withContext(serial) { subscriptions }
+
     /** How deeply the calling coroutine is nested in this store's transactions. */
     public suspend fun transactionalLevel(): Int = transactions.current()?.level ?: 0
 
     // Everything below runs on `serial` and never suspends.
 
-    private fun didSet(route: List<Location>, value: Any?) {
+    private fun didSet(route: List<Location>, value: Any?, before: Any?) {
         route.lineage.reversed().forEach { ancestor ->
             subscriptions[ancestor]?.let { notify(it, data[ancestor]) }
         }
         subscriptions.getTree(route)?.traverse { subRoute, subject ->
             subject?.let { notify(it, value[subRoute]) }
         }
+        displaced(route, before).forEach { subscriptions[it]?.let { subject -> notify(subject, data[it]) } }
     }
 
     private fun applyBatch(updates: List<Pair<Route, Any?>>) {
         val routes = mutableSetOf<List<Location>>()
         updates.forEach { (route, value) ->
+            val before = data
             data = data.setting(route, value)
-            routes += subscriptions.routes(route).filter { subscriptions[it] != null }
+            routes += subscriptions.routes(route).filter { subscriptions[it] != null }.map { it.toList() }
+            routes += displaced(route.toList(), before)
         }
         routes.sortedWith { route1, route2 -> route1.compareTo(route2) }
             .forEach { route -> subscriptions[route]?.let { notify(it, data[route]) } }
+    }
+
+    /**
+     * The subscribed routes beside [route] that lost their values because writing [route] turned a container above it
+     * into another kind, a map into a list or the reverse, dropping everything that was in it.
+     */
+    private fun displaced(route: List<Location>, before: Any?): List<List<Location>> {
+        var depth = 0
+        var old = before
+        while (depth < route.size) {
+            val location = route[depth]
+            val flips = (old is List<*> && location is Location.Key) || (old is Map<*, *> && location is Location.Index && location.index >= 0)
+            if (flips) break
+            if (location is Location.Index && location.index < 0) return emptyList()
+            old = old[listOf(location)] ?: return emptyList()
+            depth++
+        }
+        if (depth == route.size) return emptyList()
+        val ancestor = route.subList(0, depth)
+        val tree = subscriptions.getTree(ancestor) ?: return emptyList()
+        val found = mutableListOf<List<Location>>()
+        fun walk(tree: Tree<Location, Subject>, at: List<Location>, value: Any?) {
+            if (value == null) return
+            val onRoute = at.size <= route.size && route.subList(0, at.size) == at
+            if (onRoute && at.size == route.size) return
+            if (!onRoute && tree() != null) found += at
+            tree.forEachBranch { location, branch -> walk(branch, at + location, value[listOf(location)]) }
+        }
+        walk(tree, ancestor, old)
+        return found
     }
 
     private fun notify(subject: Subject, value: Any?) {
@@ -134,6 +184,7 @@ public class Store(dispatcher: CoroutineDispatcher = Dispatchers.Default) {
         subject.remove(id)
         if (subject.isEmpty()) {
             subscriptions[route] = null as Subject?
+            subscriptions.prune(route)
         }
     }
 }

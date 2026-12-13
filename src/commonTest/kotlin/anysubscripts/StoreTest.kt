@@ -115,7 +115,8 @@ internal class StoreTest {
         var countO2 = 0
         var result: Any? = null
 
-        launch { o.stream(route, BufferingPolicy.Unbounded).collect { countO += 1 } }
+        var lastO: Any? = null
+        launch { o.stream(route, BufferingPolicy.Unbounded).collect { countO += 1; lastO = it } }
         launch {
             o2.stream(route, BufferingPolicy.Unbounded).collect {
                 countO2 += 1
@@ -136,7 +137,10 @@ internal class StoreTest {
         assertEquals(o.get(route), result)
 
         assertEquals(2, countO2) // initial nil, followed by the batch update
-        assertEquals(724, countO) // not batched: initial nil, then each of the 723 sets under b.b
+        // Not batched: initial nil, each of the 723 sets under b.b, and the 562 that wipe it by turning b into a list or
+        // back, which Swift doesn't tell it of.
+        assertEquals(1286, countO)
+        assertEquals(o.get(route), lastO)
         coroutineContext.cancelChildren()
     }
 

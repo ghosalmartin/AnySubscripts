@@ -78,6 +78,18 @@ public data class Tree<Key, Value>(
         }
     }
 
+    internal fun forEachBranch(operation: (Key, Tree<Key, Value>) -> Unit) {
+        branches.forEach { (key, branch) -> operation(key, branch) }
+    }
+
+    /** Removes the branches along [route] that hold nothing, deepest first, so routes no longer used cost nothing. */
+    internal fun <Route> prune(route: Route) where Route : Collection<Key> {
+        val key = route.firstOrNull() ?: return
+        val branch = branches[key] ?: return
+        branch.prune(route.dropFirst)
+        if (branch.value == null && branch.branches.isEmpty()) branches.remove(key)
+    }
+
     public fun <Route> routes(route: Route): List<List<Key>> where Route : Collection<Key> {
         val o = route.lineage.reversed().toMutableList()
         val subTree: Tree<Key, Value>? = getTree(route)
