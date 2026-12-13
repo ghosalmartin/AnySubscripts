@@ -1,4 +1,5 @@
 jdk:
   - openjdk17
 install:
-  - ./gradlew publishToMavenLocal
+  # The store only: the Lexicon module needs Lexicon's Apple builds, which JitPack doesn't have.
+  - ./gradlew :publishToMavenLocal
