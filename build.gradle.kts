@@ -3,8 +3,11 @@ plugins {
     `maven-publish`
 }
 
-group = "io.github.ghosalmartin"
-version = "0.1.0-SNAPSHOT"
+// On JitPack, published as com.github.ghosalmartin.AnySubscripts, at the version of the tag or commit it builds; otherwise as
+// io.github.ghosalmartin, for the local Maven repository and builds beside this one.
+val jitpack = System.getenv("JITPACK") == "true"
+group = if (jitpack) "com.github.ghosalmartin.AnySubscripts" else "io.github.ghosalmartin"
+version = System.getenv("VERSION")?.takeIf { jitpack } ?: "0.1.0-SNAPSHOT"
 
 repositories {
     mavenCentral()
