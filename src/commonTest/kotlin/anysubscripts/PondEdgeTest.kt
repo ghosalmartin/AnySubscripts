@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.onStart
@@ -224,5 +225,94 @@ internal class PondEdgeTest {
         advanceUntilIdle()
 
         assertIs<IllegalStateException>(error)
+    }
+
+    @Test
+    fun `a route mapped to null ends its stream after the values still on their way`() = runTest {
+        val mapping = MutableSharedFlow<Pair<String, Route>?>(replay = 1)
+        val doc = MutableSharedFlow<Any?>(extraBufferCapacity = 16)
+        val pond = pond(Docs(mapping = { mapping }, gush = { doc }))
+        val seen = mutableListOf<Any?>()
+        val job = launch { pond.stream(Route("doc", "red"), BufferingPolicy.Unbounded).collect { seen += it } }
+        mapping.emit("doc" to Route("doc"))
+        advanceUntilIdle()
+        doc.emit(mapOf("red" to 1))
+        advanceUntilIdle()
+
+        doc.emit(mapOf("red" to 2))
+        doc.emit(mapOf("red" to 3))
+        mapping.emit(null)
+        advanceUntilIdle()
+
+        assertTrue(job.isCompleted)
+        assertEquals(pond.store.get(Route("doc", "red")), seen.last())
+        assertEquals<List<Any?>>((1..seen.size).toList(), seen)
+    }
+
+    @Test
+    fun `a document that completes delivers every value to an unbounded subscriber`() = runTest {
+        val pond = pond(Docs(gush = { flowOf(mapOf("red" to 1), mapOf("red" to 2), mapOf("red" to 3)) }))
+        val seen = mutableListOf<Any?>()
+        launch { pond.stream(Route("doc", "red"), BufferingPolicy.Unbounded).collect { seen += it } }
+        advanceUntilIdle()
+
+        assertEquals(3, seen.last())
+        assertEquals<List<Any?>>((seen.first() as Int..3).toList(), seen)
+    }
+
+    @Test
+    fun `a stream read inside a transaction sees the document`() = runTest {
+        val pond = pond(Docs(gush = { flow { emit(mapOf("x" to 1)); awaitCancellation() } }))
+        val first = launch { pond.stream(Route("a", "x")).collect {} }
+        advanceUntilIdle()
+
+        var read: Any? = null
+        pond.store.transaction { read = pond.stream(Route("c", "x")).first() }
+
+        assertEquals(1, read)
+        first.cancel()
+    }
+
+    @Test
+    fun `a document that throws as it is cancelled fails nobody`() = runTest {
+        val pond = pond(Docs(gush = { flow { emit(mapOf("red" to 1)); try { awaitCancellation() } finally { throw IllegalStateException("close failed") } } }))
+        val job = launch { pond.stream(Route("doc", "red")).collect {} }
+        advanceUntilIdle()
+
+        job.cancel()
+        advanceUntilIdle()
+
+        assertNull(pond.referenceCount("doc"))
+    }
+
+    @Test
+    fun `a route handed to another document while one writes keeps the new document`() = runTest {
+        val docs = mapOf("A" to MutableSharedFlow<Any?>(extraBufferCapacity = 16), "B" to MutableSharedFlow(extraBufferCapacity = 16))
+        val second = MutableSharedFlow<Pair<String, Route>?>(replay = 1)
+        val pond = pond(Docs(mapping = { route ->
+            when (route.first()) {
+                Location.Key("r2") -> second
+                Location.Key("b") -> flowOf("B" to Route("b"))
+                else -> flowOf("A" to Route("r1"))
+            }
+        }, gush = { docs.getValue(it) }))
+        val held = launch { pond.stream(Route("r1", "x")).collect {} }
+        val other = launch { pond.stream(Route("b", "x")).collect {} }
+        second.emit("A" to Route("r2"))
+        advanceUntilIdle()
+        val seen = mutableListOf<Any?>()
+        val job = launch { pond.stream(Route("r2", "x"), BufferingPolicy.Unbounded).collect { seen += it } }
+        docs.getValue("A").emit(mapOf("x" to "A1"))
+        advanceUntilIdle()
+        docs.getValue("B").emit(mapOf("x" to "B1"))
+        advanceUntilIdle()
+
+        docs.getValue("A").emit(mapOf("x" to "A2"))
+        second.emit("B" to Route("r2"))
+        advanceUntilIdle()
+
+        assertEquals("B1", pond.store.get(Route("r2", "x")))
+        assertEquals("B1", seen.last())
+        listOf(held, other, job).forEach { it.cancel() }
     }
 }

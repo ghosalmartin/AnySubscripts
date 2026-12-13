@@ -7,13 +7,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ProducerScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.consumeAsFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.isActive
@@ -69,6 +71,10 @@ public class Pond<GushID : Any>(
         /** The document this subscriber is mapped to; always one whose [Gush.subscribers] holds it. */
         var gush: Gush? = null
         var forwarding: Job? = null
+        /** The store subscription [forwarding] delivers from. */
+        var delivering: Channel<Any?>? = null
+        /** Set once the subscriber is ending: [forwarding] delivers what it has and stops. */
+        var draining = false
         var isClosed = false
         val end = CompletableDeferred<End>()
 
@@ -113,7 +119,7 @@ public class Pond<GushID : Any>(
                 when (val end = subscriber.end.await()) {
                     is End.Failed -> throw end.error
                     End.Completed -> sendFinalValue(subscriber)
-                    End.Unmapped -> Unit
+                    End.Unmapped -> if (subscriber.forwarding != null) sendFinalValue(subscriber)
                 }
                 coroutineContext.cancelChildren()
             } finally {
@@ -121,9 +127,16 @@ public class Pond<GushID : Any>(
             }
         }.buffer(bufferingPolicy)
 
-    /** Delivers the value the subscriber's route was left with, unless it already has it. */
+    /**
+     * Delivers what is still on its way to the subscriber, then the value its route was left with, unless it already has
+     * it.
+     */
     private suspend fun ProducerScope<Any?>.sendFinalValue(subscriber: Subscriber) {
-        subscriber.forwarding?.cancelAndJoin()
+        withContext(serial) {
+            subscriber.draining = true
+            subscriber.delivering?.close()
+        }
+        subscriber.forwarding?.join()
         val final = store.get(subscriber.route)
         if (!subscriber.hasSent || subscriber.lastSent != final) send(final)
     }
@@ -148,7 +161,7 @@ public class Pond<GushID : Any>(
 
         if (!gush.hasValue) return
         if (isNewRoute) {
-            store.set(srcRoute, gush.value)
+            store.setOutsideTransactions(srcRoute, gush.value)
             if (gushes[id] !== gush || subscriber.gush !== gush) return
         }
         forward(subscriber)
@@ -164,7 +177,11 @@ public class Pond<GushID : Any>(
             } catch (error: Throwable) {
                 // Only this job being cancelled is a cancellation; anything else thrown, even a
                 // CancellationException such as a timeout inside the geyser, fails the gush.
-                if (!currentCoroutineContext().isActive) throw error
+                if (!currentCoroutineContext().isActive) {
+                    // Whatever a document throws as it is cancelled, it is no longer anyone's to hear.
+                    if (error is CancellationException) throw error
+                    return@launch
+                }
                 End.Failed(error)
             }
             end(gush, end)
@@ -176,7 +193,11 @@ public class Pond<GushID : Any>(
         if (gushes[gush.id] !== gush) return
         gush.value = value
         gush.hasValue = true
-        for (route in gush.routes.toList()) store.set(route, value)
+        for (route in gush.routes.toList()) {
+            // A route can be handed to another document while this one writes.
+            if (gushes[gush.id] !== gush) return
+            if (route in gush.routes && owners[route] == gush.id) store.setOutsideTransactions(route, value)
+        }
         if (gushes[gush.id] !== gush) return
         gush.subscribers.toList().forEach { forward(it) }
     }
@@ -185,7 +206,13 @@ public class Pond<GushID : Any>(
     private fun forward(subscriber: Subscriber) {
         if (subscriber.isClosed || subscriber.forwarding != null) return
         subscriber.forwarding = subscriber.producer.launch {
-            store.stream(subscriber.route, subscriber.bufferingPolicy).collect {
+            val channel = store.open(subscriber.route, subscriber.bufferingPolicy)
+            val closed = withContext(serial) {
+                subscriber.delivering = channel
+                subscriber.isClosed || subscriber.draining
+            }
+            if (closed) channel.close()
+            channel.consumeAsFlow().collect {
                 subscriber.producer.send(it)
                 subscriber.lastSent = it
                 subscriber.hasSent = true

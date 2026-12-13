@@ -122,6 +122,7 @@ Behaviour matches the Swift library, whose tests are ported to `StoreTest`, `Dic
 | A root stream hears every change | Only changes one level down | `StoreEdgeTest.the root hears every change` |
 | A transaction belongs to the coroutine that opened it | Concurrent callers share one | `StoreEdgeTest.overlapping transactions from different callers stay separate` |
 | Turning a map into a list, or the reverse, tells the streams of what it held | They keep their old value | `StoreEdgeTest.turning a map into a list tells what was in the map` |
+| Mapping a route to `null` delivers the values still on their way before ending | Waits forever | `PondEdgeTest.a route mapped to null ends its stream after the values still on their way` |
 
 Not ported: the Combine publishers (`Flow` takes their place) and `json()`.
 
