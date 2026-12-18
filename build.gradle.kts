@@ -7,7 +7,8 @@ plugins {
 // io.github.ghosalmartin, for the local Maven repository and builds beside this one.
 val jitpack = System.getenv("JITPACK") == "true"
 group = if (jitpack) "com.github.ghosalmartin.AnySubscripts" else "io.github.ghosalmartin"
-version = System.getenv("VERSION")?.takeIf { jitpack } ?: "0.1.0-SNAPSHOT"
+// RELEASE_VERSION is set by the release job, as 1.2.3, to publish that version to GitHub Packages.
+version = System.getenv("RELEASE_VERSION") ?: System.getenv("VERSION")?.takeIf { jitpack } ?: "0.1.0-SNAPSHOT"
 
 repositories {
     mavenCentral()
@@ -37,6 +38,16 @@ kotlin {
 }
 
 publishing {
+    // GitHub Packages, where the release job publishes each version: see .github/release.sh.
+    repositories {
+        maven("https://maven.pkg.github.com/ghosalmartin/AnySubscripts") {
+            name = "GitHubPackages"
+            credentials {
+                username = System.getenv("GITHUB_ACTOR")
+                password = System.getenv("GITHUB_TOKEN")
+            }
+        }
+    }
     publications.withType<MavenPublication> {
         pom {
             name.set("AnySubscripts")
