@@ -283,9 +283,11 @@ public class Pond<GushID : Any>(
         evict(routes)
     }
 
-    /** Where [gush] has written its document. */
-    private fun written(gush: Gush): List<List<Location>> =
-        if (gush.hasValue) gush.routes.filter { owners[it] == gush.id } else emptyList()
+    /**
+     * The routes that are [gush]'s to write to. Whether or not it has yet: one that never got a value may have been
+     * handed a route another document wrote to before it.
+     */
+    private fun written(gush: Gush): List<List<Location>> = gush.routes.filter { owners[it] == gush.id }
 
     /**
      * Removes from [store] what a document nobody streams any more left at [routes], unless another document has

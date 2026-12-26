@@ -444,4 +444,36 @@ internal class PondEdgeTest {
         assertEquals("B", pond.store.get(Route("doc", "v")))
         job.cancel()
     }
+
+    @Test
+    fun `a document that took over a route and never got a value leaves nothing of the one before it`() = runTest {
+        val mapping = MutableSharedFlow<Pair<String, Route>?>(replay = 1)
+        val pond = pond(Docs({ mapping }, { if (it == "A") flow { emit(mapOf("v" to "A")); awaitCancellation() } else flow { awaitCancellation() } }))
+        val job = launch { pond.stream(Route("doc", "v")).collect {} }
+        mapping.emit("A" to Route("doc")); advanceUntilIdle()
+        mapping.emit("B" to Route("doc")); advanceUntilIdle()
+        assertEquals("A", pond.store.get(Route("doc", "v"))) // until the new document has a value, the old one's
+
+        job.cancel(); advanceUntilIdle()
+
+        assertNull(pond.referenceCount("B"))
+        assertNull(pond.store.get())
+    }
+
+    @Test
+    fun `a document that never gets a value leaves nothing where it was to write`() = runTest {
+        var streams = 0
+        val pond = pond(Docs(gush = { flow { if (++streams == 1) emit(mapOf("red" to 1)); awaitCancellation() } }))
+        val first = launch { pond.stream(Route("doc", "red")).collect {} }
+        advanceUntilIdle()
+        first.cancel(); advanceUntilIdle()
+        assertNull(pond.store.get())
+
+        pond.store.set(Route("doc", "red"), "left behind")
+        val second = launch { pond.stream(Route("doc", "red")).collect {} }
+        advanceUntilIdle()
+        second.cancel(); advanceUntilIdle()
+
+        assertNull(pond.store.get())
+    }
 }
