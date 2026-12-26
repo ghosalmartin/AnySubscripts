@@ -71,6 +71,10 @@ public class Store(dispatcher: CoroutineDispatcher = Dispatchers.Default) {
 
     public suspend fun set(vararg route: Location, value: Any?): Unit = set(route.toList(), value)
 
+    /**
+     * Sets [route] to [value]. Each call hops to the store's lane and back, which costs far more than the write
+     * itself: to write many values, use one [batch] or [transaction], which hops once.
+     */
     public suspend fun set(route: Route, value: Any?): Unit = set(route, value, transactions.current())
 
     /** Sets [route] straight away, whatever transaction the caller is in; for writes made on others' behalf. */

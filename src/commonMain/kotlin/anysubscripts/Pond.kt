@@ -195,10 +195,13 @@ public class Pond<GushID : Any>(
         val value = value.frozen()
         gush.value = value
         gush.hasValue = true
-        for (route in gush.routes.toList()) {
-            // A route can be handed to another document while this one writes.
-            if (gushes[gush.id] !== gush) return
-            if (route in gush.routes && owners[route] == gush.id) store.setOutsideTransactions(route, value)
+        // Every route in one hop to the store. A route handed to another document meanwhile is written by that
+        // document after this, so it keeps the new one.
+        val routes = gush.routes.filter { owners[it] == gush.id }
+        when (routes.size) {
+            0 -> {}
+            1 -> store.setOutsideTransactions(routes.single(), value)
+            else -> store.batch(routes.map { it to value })
         }
         if (gushes[gush.id] !== gush) return
         gush.subscribers.toList().forEach { forward(it) }

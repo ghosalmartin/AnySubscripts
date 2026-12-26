@@ -1,6 +1,8 @@
 package anysubscripts
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -19,6 +21,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
+import kotlin.coroutines.CoroutineContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -334,5 +337,27 @@ internal class PondEdgeTest {
         assertEquals(listOf<Any?>(1, 1, 1, 1), listOf("a", "b", "c", "d").map { pond.store.get(Route(it, "x")) })
         assertEquals(1, copies)
         (jobs + late).forEach { it.cancel() }
+    }
+
+    @Test
+    fun `a document at several routes is written to the store in one hop`() = runTest {
+        val test = StandardTestDispatcher(testScheduler)
+        var hops = 0
+        val counting = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) { hops++; test.dispatch(context, block) }
+        }
+        val doc = MutableSharedFlow<Any?>(extraBufferCapacity = 16)
+        val pond = Pond(Docs(gush = { doc }), test, Store(counting))
+        val seen = mutableListOf<Any?>()
+        val jobs = listOf("a", "b", "c").map { launch { pond.stream(Route(it, "x")).collect { value -> seen += value } } }
+        advanceUntilIdle()
+        doc.emit(mapOf("x" to 1)); advanceUntilIdle()
+        hops = 0
+
+        doc.emit(mapOf("x" to 2)); advanceUntilIdle()
+
+        assertEquals(listOf<Any?>(1, 1, 1, 2, 2, 2), seen)
+        assertEquals(1, hops)
+        jobs.forEach { it.cancel() }
     }
 }
