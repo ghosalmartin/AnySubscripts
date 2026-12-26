@@ -315,4 +315,24 @@ internal class PondEdgeTest {
         assertEquals("B1", seen.last())
         listOf(held, other, job).forEach { it.cancel() }
     }
+
+    @Test
+    fun `a document at several routes is copied into the store once`() = runTest {
+        var copies = 0
+        val document = object : AbstractMap<String, Any?>() {
+            override val entries: Set<Map.Entry<String, Any?>> get() = mapOf("x" to 1).entries.also { copies++ }
+        }
+        val doc = MutableSharedFlow<Any?>(extraBufferCapacity = 16)
+        val pond = pond(Docs(gush = { doc }))
+        val jobs = listOf("a", "b", "c").map { launch { pond.stream(Route(it, "x")).collect {} } }
+        advanceUntilIdle()
+
+        doc.emit(document); advanceUntilIdle()
+        val late = launch { pond.stream(Route("d", "x")).collect {} }
+        advanceUntilIdle()
+
+        assertEquals(listOf<Any?>(1, 1, 1, 1), listOf("a", "b", "c", "d").map { pond.store.get(Route(it, "x")) })
+        assertEquals(1, copies)
+        (jobs + late).forEach { it.cancel() }
+    }
 }

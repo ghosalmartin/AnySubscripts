@@ -191,6 +191,8 @@ public class Pond<GushID : Any>(
 
     private suspend fun onGush(gush: Gush, value: Any?) {
         if (gushes[gush.id] !== gush) return
+        // Frozen here, once, rather than by the store each time the document is written to one of its routes.
+        val value = value.frozen()
         gush.value = value
         gush.hasValue = true
         for (route in gush.routes.toList()) {
