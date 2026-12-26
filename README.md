@@ -20,7 +20,7 @@ JitPack builds on Linux, so it serves the JVM artifacts only. For iOS or macOS, 
 
 ## Values
 
-Values are immutable trees of `Map<String, Any?>`, `List<Any?>` and scalars. Writing through a route copies only the containers along it, so values can be shared and kept without copying. `any` is a mutable reference to one:
+Values are immutable trees of `Map<String, Any?>`, `List<Any?>` and scalars. Writing through a route copies only a path through the containers along it, however much they hold, so values can be shared and kept without copying. `any` is a mutable reference to one:
 
 ```kotlin
 val o = any()
@@ -87,7 +87,7 @@ pond.stream(Route("users", "42", "name"))
     .collect { name -> }
 ```
 
-Subscribers to the same document share one stream of it, which is cancelled when the last one leaves (or after `setCancellingGracePeriod`). The geyser can remap a route at any time, for example to another version, and subscribers follow. A failing document fails the streams that depend on it with its error, and `retry` starts it afresh. A document stream that completes ends the streams that depend on it, after their last value, as does mapping a route to `null`.
+Subscribers to the same document share one stream of it, which is cancelled when the last one leaves (or after `setCancellingGracePeriod`). The geyser can remap a route at any time, for example to another version, and subscribers follow. A failing document fails the streams that depend on it with its error, and `retry` starts it afresh. A document stream that completes ends the streams that depend on it, after their last value, as does mapping a route to `null`. The pond's `store` holds a document only while it is streamed: once nobody does, and any grace period has passed, it is removed.
 
 ## Lexicon tags
 
@@ -123,6 +123,7 @@ Behaviour matches the Swift library, whose tests are ported to `StoreTest`, `Dic
 | A transaction belongs to the coroutine that opened it | Concurrent callers share one | `StoreEdgeTest.overlapping transactions from different callers stay separate` |
 | Turning a map into a list, or the reverse, tells the streams of what it held | They keep their old value | `StoreEdgeTest.turning a map into a list tells what was in the map` |
 | Mapping a route to `null` delivers the values still on their way before ending | Waits forever | `PondEdgeTest.a route mapped to null ends its stream after the values still on their way` |
+| A document is kept in the pond's store only while it is streamed: it is removed when its stream is cancelled, after the grace period, or when it ends | Every document ever streamed stays | `PondEdgeTest.a document nobody streams any more leaves the store` |
 | A stream hears a write only when its own value changes | Every write at, above or below a route is sent again, changed or not | `StoreEdgeTest.a stream hears a write only when its own value changes` |
 
 Not ported: the Combine publishers (`Flow` takes their place) and `json()`.

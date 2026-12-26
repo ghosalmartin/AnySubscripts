@@ -248,8 +248,8 @@ internal class PondEdgeTest {
         advanceUntilIdle()
 
         assertTrue(job.isCompleted)
-        assertEquals(pond.store.get(Route("doc", "red")), seen.last())
         assertEquals<List<Any?>>((1..seen.size).toList(), seen)
+        assertNull(pond.store.get(Route("doc"))) // and with nobody streaming it, the document is gone
     }
 
     @Test
@@ -382,5 +382,66 @@ internal class PondEdgeTest {
         assertEquals(1, pond.referenceCount("doc"))
         assertEquals(1, docs.active)
         back.cancel()
+    }
+
+    @Test
+    fun `a document nobody streams any more leaves the store`() = runTest {
+        val pond = pond(Docs(mapping = { flowOf(it.first().toString() to it.take(1)) }, gush = { id -> flow { emit(mapOf("id" to id)); awaitCancellation() } }))
+
+        repeat(200) { assertEquals<Any?>("doc $it", pond.stream(Route("doc $it", "id")).first()) }
+        val held = launch { pond.stream(Route("held", "id")).collect {} }
+        advanceUntilIdle()
+
+        assertEquals<Any?>(mapOf("held" to mapOf("id" to "held")), pond.store.get())
+        held.cancel()
+        advanceUntilIdle()
+        assertNull(pond.store.get())
+    }
+
+    @Test
+    fun `a released document stays in the store for its grace period`() = runTest {
+        val pond = pond(Docs(gush = { flow { emit(mapOf("red" to 1)); awaitCancellation() } }))
+        pond.setCancellingGracePeriod(5.seconds)
+        val job = launch { pond.stream(Route("doc", "red")).collect {} }
+        advanceUntilIdle()
+
+        job.cancel()
+        advanceTimeBy(4.seconds)
+        assertEquals(1, pond.store.get(Route("doc", "red")))
+        advanceTimeBy(2.seconds)
+        assertNull(pond.store.get())
+    }
+
+    @Test
+    fun `a document that ends leaves the store once those it ended have its last value`() = runTest {
+        val pond = pond(Docs(gush = { flowOf(mapOf("red" to 1, "blue" to 2)) }))
+        val red = mutableListOf<Any?>()
+        val blue = mutableListOf<Any?>()
+        launch { pond.stream(Route("doc", "red")).collect { red += it } }
+        launch { pond.stream(Route("doc", "blue")).collect { blue += it } }
+        advanceUntilIdle()
+
+        assertEquals(listOf<Any?>(1), red)
+        assertEquals(listOf<Any?>(2), blue)
+        assertNull(pond.store.get())
+    }
+
+    @Test
+    fun `a document taken over by another is not removed with the one that had it`() = runTest {
+        val mapping = MutableSharedFlow<Pair<String, Route>?>(replay = 1)
+        val flows = mapOf("A" to MutableSharedFlow<Any?>(replay = 1), "B" to MutableSharedFlow(replay = 1))
+        val pond = pond(Docs({ mapping }, { flows.getValue(it) }))
+        val seen = mutableListOf<Any?>()
+        val job = launch { pond.stream(Route("doc", "v"), BufferingPolicy.Unbounded).collect { seen += it } }
+        flows.getValue("A").emit(mapOf("v" to "A"))
+        flows.getValue("B").emit(mapOf("v" to "B"))
+
+        mapping.emit("A" to Route("doc")); advanceUntilIdle()
+        mapping.emit("B" to Route("doc")); advanceUntilIdle()
+
+        assertNull(pond.referenceCount("A"))
+        assertEquals(listOf<Any?>("A", "B"), seen)
+        assertEquals("B", pond.store.get(Route("doc", "v")))
+        job.cancel()
     }
 }

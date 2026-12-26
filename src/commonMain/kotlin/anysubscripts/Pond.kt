@@ -26,7 +26,9 @@ import kotlin.time.Duration
 /**
  * Turns a [Geyser] that streams whole documents ("gushes") into routed streams of any granularity,
  * sharing one document stream between every subscriber mapped to it and cancelling it when the
- * last one leaves.
+ * last one leaves. A document is kept in [store] only while it is streamed: it is removed when its
+ * stream is cancelled, which is after the grace period if there is one, or when it ends and those
+ * it ended have read its last value.
  *
  * State is confined to [serial] in the same way as [Store].
  */
@@ -58,6 +60,9 @@ public class Pond<GushID : Any>(
         var cancelling: Job? = null
     }
 
+    /** A document that ended, whose value stays in [store] until the last of those it ended has read it. */
+    private inner class Ended(val routes: List<List<Location>>, val reading: MutableSet<Subscriber>)
+
     private sealed interface End {
         data object Unmapped : End
         data object Completed : End
@@ -71,6 +76,8 @@ public class Pond<GushID : Any>(
     ) {
         /** The document this subscriber is mapped to; always one whose [Gush.subscribers] holds it. */
         var gush: Gush? = null
+        /** The documents that ended while this subscriber was mapped to them. */
+        val ended = mutableListOf<Ended>()
         var forwarding: Job? = null
         /** The store subscription [forwarding] delivers from. */
         var delivering: Channel<Any?>? = null
@@ -231,9 +238,12 @@ public class Pond<GushID : Any>(
     private fun end(gush: Gush, end: End) {
         if (gushes[gush.id] !== gush) return
         val affected = gush.subscribers.toList()
+        val ended = Ended(written(gush), affected.toMutableSet())
         remove(gush)
+        if (affected.isEmpty()) evict(ended.routes)
         affected.forEach {
             it.gush = null
+            it.ended += ended
             it.end.complete(end)
         }
     }
@@ -242,6 +252,11 @@ public class Pond<GushID : Any>(
         subscriber.isClosed = true
         subscriber.forwarding?.cancel()
         subscriber.gush?.let { detach(subscriber, it) }
+        subscriber.ended.forEach {
+            it.reading -= subscriber
+            if (it.reading.isEmpty()) evict(it.routes)
+        }
+        subscriber.ended.clear()
     }
 
     private fun detach(subscriber: Subscriber, gush: Gush) {
@@ -262,8 +277,27 @@ public class Pond<GushID : Any>(
 
     private fun cancel(gush: Gush) {
         if (gushes[gush.id] !== gush) return
+        val routes = written(gush)
         remove(gush)
         gush.job.cancel()
+        evict(routes)
+    }
+
+    /** Where [gush] has written its document. */
+    private fun written(gush: Gush): List<List<Location>> =
+        if (gush.hasValue) gush.routes.filter { owners[it] == gush.id } else emptyList()
+
+    /**
+     * Removes from [store] what a document nobody streams any more left at [routes], unless another document has
+     * them now, so the store holds only what is being streamed.
+     */
+    private fun evict(routes: List<List<Location>>) {
+        if (routes.isEmpty()) return
+        scope.launch {
+            // A document that takes a route after this writes after this, so its value stays.
+            val free = routes.filter { it !in owners }
+            if (free.isNotEmpty()) store.batch(free.map { it to null })
+        }
     }
 
     private fun remove(gush: Gush) {
