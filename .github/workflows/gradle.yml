@@ -59,7 +59,7 @@ jobs:
       - if: steps.release.outputs.version
         uses: gradle/actions/setup-gradle@v4
       - if: steps.release.outputs.version
-        run: ./gradlew :publishAllPublicationsToGitHubPackagesRepository
+        run: .github/release.sh publish ./gradlew :publishAllPublicationsToGitHubPackagesRepository
         env:
           RELEASE_VERSION: ${{ steps.release.outputs.version }}
           GITHUB_TOKEN: ${{ github.token }}

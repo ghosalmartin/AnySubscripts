@@ -7,9 +7,26 @@
 # Run in CI by the release job, on the commit to release, twice. First with no argument: it works out the version and
 # gives it to the steps that publish to GitHub Packages. Then, once they have, with `create` and GH_TOKEN set: it tags the
 # version by a GitHub release whose notes list those commits, and asks JitPack to build it. Tagged only once published,
-# a version whose publishing failed is untagged still, so running the job again publishes it again.
+# a version whose publishing failed is untagged still, so running the job again publishes it again; the steps that
+# publish run through `release.sh publish <command>`, which lets them finish what an earlier run started.
 # DRY_RUN=1 prints the version and the notes and releases nothing.
 set -euo pipefail
+
+# Runs the command that publishes, letting it finish what an earlier run of this version started: GitHub Packages answers
+# 409 for a file it holds already, so a run that failed after publishing some of it, or before tagging it, publishes the
+# rest when run again. It fails for anything else: a task other than a publish, or any other answer.
+if [ "${1:-}" = publish ]; then
+    shift
+    log=$(mktemp)
+    if "$@" --continue 2>&1 | tee "$log"; then exit 0; fi
+    failed=$(grep -oE "Execution failed for task '[^']*'" "$log" | sort -u || true)
+    answers=$(grep -oE 'Received status code [0-9]+' "$log" | sort -u || true)
+    if [ -n "$failed" ] && ! grep -vq 'ToGitHubPackagesRepository' <<<"$failed" && [ "$answers" = "Received status code 409" ]; then
+        echo "Part of it was published already, by an earlier run; the rest is now."
+        exit 0
+    fi
+    exit 1
+fi
 
 if [ -n "$(git tag --contains HEAD --list 'v*')" ]; then
     echo "Already released in $(git tag --contains HEAD --list 'v*' | head -1)."
