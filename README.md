@@ -40,7 +40,7 @@ A route is a list of `Location`s, keys and indices: `Route("way", "to", 1)`.
 
 ## Store
 
-A `Store` holds one tree and streams any route of it. Every stream starts with the current value and then gets each change to that route, whether it was set there, above it or below it:
+A `Store` holds one tree and streams any route of it. Every stream starts with the current value and then gets each change to that route, whether it was set there, above it or below it. A write that leaves a route with the value it had tells its streams nothing:
 
 ```kotlin
 val store = Store()
@@ -123,6 +123,7 @@ Behaviour matches the Swift library, whose tests are ported to `StoreTest`, `Dic
 | A transaction belongs to the coroutine that opened it | Concurrent callers share one | `StoreEdgeTest.overlapping transactions from different callers stay separate` |
 | Turning a map into a list, or the reverse, tells the streams of what it held | They keep their old value | `StoreEdgeTest.turning a map into a list tells what was in the map` |
 | Mapping a route to `null` delivers the values still on their way before ending | Waits forever | `PondEdgeTest.a route mapped to null ends its stream after the values still on their way` |
+| A stream hears a write only when its own value changes | Every write at, above or below a route is sent again, changed or not | `StoreEdgeTest.a stream hears a write only when its own value changes` |
 
 Not ported: the Combine publishers (`Flow` takes their place) and `json()`.
 

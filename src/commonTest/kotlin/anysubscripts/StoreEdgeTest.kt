@@ -159,7 +159,8 @@ internal class StoreEdgeTest {
             val seen = IntArray(count)
             val jobs = List(count) { launch { store.stream(Route("doc", "field $it", "x")).collect { _ -> seen[it]++ } } }
             advanceUntilIdle()
-            val updates = List(count) { Route("doc") to mapOf("field $it" to mapOf("x" to it)) }
+            val updates = List(count) { Route("doc") to mapOf("draft" to it) } +
+                (Route("doc") to List(count) { "field $it" to mapOf("x" to it) }.toMap())
             val elapsed = measureTime { store.batch(updates) }
             advanceUntilIdle()
             jobs.forEach { it.cancel() }
@@ -172,5 +173,60 @@ internal class StoreEdgeTest {
         val small = (1..3).minOf { batch(250) }
         val large = (1..3).minOf { batch(2000) }
         assertTrue(large < small * 30, "250 writes over 250 streams took $small, 2000 over 2000 took $large")
+    }
+
+    @Test
+    fun `a stream hears a write only when its own value changes`() = runTest {
+        val store = store()
+        val document = mapOf("a" to 1, "b" to mapOf("c" to 2), "d" to listOf(3, 4))
+        store.set(Route("doc"), document)
+        val seen = mutableMapOf<Route, MutableList<Any?>>()
+        val routes = listOf(Route(), Route("doc"), Route("doc", "a"), Route("doc", "b"), Route("doc", "b", "c"), Route("doc", "d", 1), Route("doc", "e"))
+        val jobs = routes.map { route ->
+            launch { store.stream(route, BufferingPolicy.Unbounded).collect { seen.getOrPut(route) { mutableListOf() } += it } }
+        }
+        advanceUntilIdle()
+        seen.values.forEach { it.clear() }
+
+        // The same values again, however they are written, tell nobody.
+        store.set(Route("doc"), document.toMap())
+        store.set(Route("doc", "b", "c"), 2)
+        store.set(Route("doc", "e"), null)
+        store.set(Route("doc", "d", 5), null)
+        store.batch(listOf(Route("doc", "a") to 9, Route("doc", "a") to 1))
+        store.transaction { set(Route("doc"), null); set(Route("doc"), document) }
+        advanceUntilIdle()
+        assertTrue(seen.values.all { it.isEmpty() }, "$seen")
+
+        // A document written whole with one value changed tells that value's streams and those above it.
+        val changed = document + ("a" to 5)
+        store.set(Route("doc"), changed)
+        advanceUntilIdle()
+        assertEquals(
+            mapOf<Route, List<Any?>>(
+                Route() to listOf(mapOf("doc" to changed)),
+                Route("doc") to listOf(changed),
+                Route("doc", "a") to listOf(5),
+            ),
+            seen.filterValues { it.isNotEmpty() },
+        )
+        jobs.forEach { it.cancel() }
+    }
+
+    @Test
+    fun `a thousand streams of a document hear only the fields that change`() = runTest {
+        val store = store()
+        val document = List(1000) { "field $it" to it }.toMap()
+        store.set(Route("doc"), document)
+        var heard = 0
+        val jobs = List(1000) { launch { store.stream(Route("doc", "field $it"), BufferingPolicy.Unbounded).collect { heard++ } } }
+        advanceUntilIdle()
+        heard = 0
+
+        repeat(10) { store.set(Route("doc"), document + ("field 0" to -1 - it)) }
+        advanceUntilIdle()
+
+        assertEquals(10, heard)
+        jobs.forEach { it.cancel() }
     }
 }

@@ -44,7 +44,8 @@ public class Store(dispatcher: CoroutineDispatcher = Dispatchers.Default) {
 
     /**
      * Subscribes to [route] immediately: the returned flow starts with
-     * the value at [route] when this call ran, then every change after it. It can be collected once, and must be: the
+     * the value at [route] when this call ran, then every change after it; a write that leaves [route] with an equal
+     * value is not a change. It can be collected once, and must be: the
      * subscription ends when its collection does, so a flow that is never collected keeps it open.
      */
     public suspend fun stream(route: Route, bufferingPolicy: BufferingPolicy = BufferingPolicy.Default): Flow<Any?> =
@@ -84,7 +85,7 @@ public class Store(dispatcher: CoroutineDispatcher = Dispatchers.Default) {
             } else {
                 val before = data
                 data = data.setting(route, value)
-                didSet(route, value, before)
+                didSet(route, before)
             }
         }
     }
@@ -123,27 +124,38 @@ public class Store(dispatcher: CoroutineDispatcher = Dispatchers.Default) {
 
     // Everything below runs on `serial` and never suspends.
 
-    private fun didSet(route: List<Location>, value: Any?, before: Any?) {
+    private fun didSet(route: List<Location>, before: Any?) {
+        // A write that changed nothing gives back the tree it was made on; one that changed anything changed every
+        // value above its route.
+        if (data === before) return
         // The streams above the route, the root's first, then those at and below it: down the subscriptions and the
         // value side by side, so each stream costs one step rather than a walk from the top.
         var tree: Tree<Location, Subject>? = subscriptions
-        var at = data
+        var old = before
+        var new = data
         for (location in route) {
             if (tree == null) break
-            tree()?.let { notify(it, at) }
-            at = at[location]
+            tree()?.let { notify(it, new) }
+            old = old[location]
+            new = new[location]
             tree = tree.at(location)
         }
-        tree?.let { didSet(it, value) }
+        tree?.let { didSet(it, old, new) }
         displaced(route, before).forEach { subscriptions[it]?.let { subject -> notify(subject, data[it]) } }
     }
 
-    private fun didSet(tree: Tree<Location, Subject>, value: Any?) {
-        tree()?.let { notify(it, value) }
-        tree.forEachBranch { location, branch -> didSet(branch, value[location]) }
+    /** Tells the streams in [tree] whose value changed from [old] to [new]; what did not change is not walked. */
+    private fun didSet(tree: Tree<Location, Subject>, old: Any?, new: Any?) {
+        if (old === new) return
+        tree()?.let {
+            if (old == new) return
+            notify(it, new)
+        }
+        tree.forEachBranch { location, branch -> didSet(branch, old[location], new[location]) }
     }
 
     private fun applyBatch(updates: List<Pair<Route, Any?>>) {
+        val start = data
         val written = LinkedHashSet<List<Location>>()
         val routes = mutableSetOf<List<Location>>()
         updates.forEach { (route, value) ->
@@ -153,6 +165,7 @@ public class Store(dispatcher: CoroutineDispatcher = Dispatchers.Default) {
             written += route
             routes += displaced(route, before)
         }
+        if (data === start) return
         // Each written route's subscribed ancestors, and what is subscribed below it, walked once however many
         // updates wrote there or above it.
         written.forEach { route ->
@@ -166,8 +179,12 @@ public class Store(dispatcher: CoroutineDispatcher = Dispatchers.Default) {
                 tree.traverse(sorted = false) { subRoute, subject -> if (subject != null) routes += route + subRoute }
             }
         }
-        routes.sortedWith { route1, route2 -> route1.compareTo(route2) }
-            .forEach { route -> subscriptions[route]?.let { notify(it, data[route]) } }
+        routes.sortedWith { route1, route2 -> route1.compareTo(route2) }.forEach { route ->
+            val subject = subscriptions[route] ?: return@forEach
+            val old = start[route]
+            val new = data[route]
+            if (old !== new && old != new) notify(subject, new)
+        }
     }
 
     /**

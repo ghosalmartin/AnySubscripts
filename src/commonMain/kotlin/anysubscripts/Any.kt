@@ -31,11 +31,14 @@ public operator fun Any?.get(location: Location): Any? =
  * This value with [value] at [route]. A key replaces anything that is not a map with one, and an
  * index anything that is not a list (padding it with nulls); a container left empty, and trailing
  * nulls in a list, are removed all the way up.
+ *
+ * A write that changes nothing gives back the very value it was made on, when that is a frozen one, so whether
+ * anything changed is one identity check.
  */
 public fun Any?.setting(route: Route, value: Any?): Any? = setting(route.toList(), 0, value.frozen())
 
 private fun Any?.setting(route: List<Location>, from: Int, value: Any?): Any? {
-    if (from == route.size) return value
+    if (from == route.size) return if (this == value) this else value
     val location = route[from]
     return setting(location, this[location].setting(route, from + 1, value))
 }
@@ -48,26 +51,36 @@ private fun Any?.setting(location: Location, value: Any?): Any? =
                 is Map<*, *> -> persistentMapOf<String, Any?>().puttingAll(stringKeyed())
                 else -> persistentMapOf()
             }
-            val set = if (value == null) map.removing(location.key) else map.putting(location.key, value)
-            if (set.isEmpty()) null else FrozenMap(set)
+            when {
+                this is FrozenMap && map[location.key] === value -> this // the same value, or already not there
+                else -> {
+                    val set = if (value == null) map.removing(location.key) else map.putting(location.key, value)
+                    if (set.isEmpty()) null else FrozenMap(set)
+                }
+            }
         }
         is Location.Index -> {
             val index = location.index
             if (index < 0) {
                 this
             } else {
-                var list = when (this) {
+                val original = when (this) {
                     is FrozenList -> list
                     is List<*> -> persistentListOf<Any?>().addingAll(this)
                     else -> persistentListOf()
                 }
+                var list = original
                 if (index < list.size) {
-                    list = list.replacingAt(index, value)
+                    if (list[index] !== value) list = list.replacingAt(index, value)
                 } else if (value != null) {
                     list = list.mutate { while (it.size < index) it.add(null); it.add(value) }
                 }
                 while (list.isNotEmpty() && list.last() == null) list = list.removingAt(list.lastIndex)
-                if (list.isEmpty()) null else FrozenList(list)
+                when {
+                    list.isEmpty() -> null
+                    this is FrozenList && list === original -> this
+                    else -> FrozenList(list)
+                }
             }
         }
     }

@@ -160,7 +160,9 @@ class PondTest {
         advanceUntilIdle()
 
         val v3 = result.toMap()
-        assertEquals(v1.keys, v3.keys)
+        // A route left with the value it had, which here is none, hears nothing.
+        assertEquals(routes.filter { db.store.get(db.route(it, 1)) != db.store.get(db.route(it, 3)) }.toSet(), v3.keys)
+        assertTrue(v3.size < routes.size)
         assertTrue(v3.values.filterNotNull().isNotEmpty())
         assertTrue(v3.values.filterNotNull().all { it == "✅ v3" })
         coroutineContext.cancelChildren()
