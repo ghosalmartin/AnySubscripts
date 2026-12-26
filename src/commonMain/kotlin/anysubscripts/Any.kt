@@ -1,9 +1,16 @@
 package anysubscripts
 
+import kotlinx.collections.immutable.PersistentList
+import kotlinx.collections.immutable.PersistentMap
+import kotlinx.collections.immutable.mutate
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.persistentMapOf
+
 /*
  * Values are immutable trees of `Map<String, Any?>`, `List<Any?>` and scalars. A write returns a new
- * tree that copies only the containers along its route and shares everything else, so a value can
- * be handed out, kept and compared without ever being copied again.
+ * tree that copies only a path through the containers along its route and shares everything else, so
+ * a value can be handed out, kept and compared without ever being copied again, and a write costs
+ * the same however much its containers hold.
  */
 
 public operator fun Any?.get(route: Route): Any? =
@@ -36,19 +43,30 @@ private fun Any?.setting(route: List<Location>, from: Int, value: Any?): Any? {
 private fun Any?.setting(location: Location, value: Any?): Any? =
     when (location) {
         is Location.Key -> {
-            val map = LinkedHashMap<String, Any?>((this as? Map<*, *>)?.stringKeyed() ?: emptyMap())
-            if (value == null) map.remove(location.key) else map[location.key] = value
-            if (map.isEmpty()) null else FrozenMap(map)
+            val map = when (this) {
+                is FrozenMap -> map
+                is Map<*, *> -> persistentMapOf<String, Any?>().puttingAll(stringKeyed())
+                else -> persistentMapOf()
+            }
+            val set = if (value == null) map.removing(location.key) else map.putting(location.key, value)
+            if (set.isEmpty()) null else FrozenMap(set)
         }
         is Location.Index -> {
             val index = location.index
             if (index < 0) {
                 this
             } else {
-                val list = ArrayList<Any?>((this as? List<*>) ?: emptyList<Any?>())
-                while (list.size <= index) list.add(null)
-                list[index] = value
-                while (list.isNotEmpty() && list.last() == null) list.removeAt(list.lastIndex)
+                var list = when (this) {
+                    is FrozenList -> list
+                    is List<*> -> persistentListOf<Any?>().addingAll(this)
+                    else -> persistentListOf()
+                }
+                if (index < list.size) {
+                    list = list.replacingAt(index, value)
+                } else if (value != null) {
+                    list = list.mutate { while (it.size < index) it.add(null); it.add(value) }
+                }
+                while (list.isNotEmpty() && list.last() == null) list = list.removingAt(list.lastIndex)
                 if (list.isEmpty()) null else FrozenList(list)
             }
         }
@@ -62,19 +80,19 @@ public fun Any?.frozen(): Any? =
     when (this) {
         is FrozenMap, is FrozenList -> this
         is any -> value
-        is Map<*, *> -> FrozenMap(entries.associateTo(LinkedHashMap()) { (key, value) -> key.toString() to value.frozen() })
-        is List<*> -> FrozenList(mapTo(ArrayList(size)) { it.frozen() })
+        is Map<*, *> -> FrozenMap(persistentMapOf<String, Any?>().mutate { map -> forEach { (key, value) -> map[key.toString()] = value.frozen() } })
+        is List<*> -> FrozenList(persistentListOf<Any?>().mutate { list -> forEach { list.add(it.frozen()) } })
         else -> this
     }
 
-private class FrozenMap(private val map: Map<String, Any?>) : Map<String, Any?> by map {
-    override fun equals(other: Any?): Boolean = map == other
+private class FrozenMap(val map: PersistentMap<String, Any?>) : Map<String, Any?> by map {
+    override fun equals(other: Any?): Boolean = this === other || map == ((other as? FrozenMap)?.map ?: other)
     override fun hashCode(): Int = map.hashCode()
     override fun toString(): String = map.toString()
 }
 
-private class FrozenList(private val list: List<Any?>) : List<Any?> by list {
-    override fun equals(other: Any?): Boolean = list == other
+private class FrozenList(val list: PersistentList<Any?>) : List<Any?> by list {
+    override fun equals(other: Any?): Boolean = this === other || list == ((other as? FrozenList)?.list ?: other)
     override fun hashCode(): Int = list.hashCode()
     override fun toString(): String = list.toString()
 }

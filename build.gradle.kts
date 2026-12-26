@@ -26,6 +26,8 @@ kotlin {
     sourceSets {
         commonMain.dependencies {
             api("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
+            // The trees' maps and lists, so a write copies a path through a container rather than all of it.
+            implementation("org.jetbrains.kotlinx:kotlinx-collections-immutable:0.5.2")
         }
         commonTest.dependencies {
             implementation(kotlin("test"))
