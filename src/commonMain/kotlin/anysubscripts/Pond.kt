@@ -54,7 +54,8 @@ public class Pond<GushID : Any>(
         val subscribers = linkedSetOf<Subscriber>()
         var hasValue = false
         var value: Any? = null
-        var cancelToken: Any? = null
+        /** Waits out the grace period of a document nobody is mapped to; cancelled if somebody is again. */
+        var cancelling: Job? = null
     }
 
     private sealed interface End {
@@ -155,7 +156,8 @@ public class Pond<GushID : Any>(
         if (subscriber.gush !== gush) {
             subscriber.gush?.let { detach(subscriber, it) }
             gush.subscribers += subscriber
-            gush.cancelToken = null
+            gush.cancelling?.cancel()
+            gush.cancelling = null
             subscriber.gush = gush
         }
 
@@ -247,11 +249,11 @@ public class Pond<GushID : Any>(
         if (subscriber.gush === gush) subscriber.gush = null
         if (gush.subscribers.isNotEmpty() || gushes[gush.id] !== gush) return
         if (cancellingGracePeriod > Duration.ZERO) {
-            val token = Any()
-            gush.cancelToken = token
-            scope.launch {
-                delay(cancellingGracePeriod)
-                if (gush.cancelToken === token && gush.subscribers.isEmpty()) cancel(gush)
+            val period = cancellingGracePeriod
+            gush.cancelling?.cancel()
+            gush.cancelling = scope.launch {
+                delay(period)
+                if (gush.subscribers.isEmpty()) cancel(gush)
             }
         } else {
             cancel(gush)
@@ -266,6 +268,8 @@ public class Pond<GushID : Any>(
 
     private fun remove(gush: Gush) {
         gushes.remove(gush.id)
+        gush.cancelling?.cancel()
+        gush.cancelling = null
         gush.routes.forEach { if (owners[it] == gush.id) owners.remove(it) }
         gush.subscribers.clear()
     }

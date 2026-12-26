@@ -360,4 +360,27 @@ internal class PondEdgeTest {
         assertEquals(1, hops)
         jobs.forEach { it.cancel() }
     }
+
+    @Test
+    fun `coming back within the grace period leaves no timer waiting`() = runTest {
+        val docs = Docs(gush = { flow { emit(mapOf("red" to 1)); awaitCancellation() } })
+        val pond = pond(docs)
+        pond.setCancellingGracePeriod(5.seconds)
+
+        repeat(10) {
+            val job = launch { pond.stream(Route("doc", "red")).collect {} }
+            testScheduler.runCurrent()
+            job.cancel()
+            testScheduler.runCurrent()
+        }
+        val back = launch { pond.stream(Route("doc", "red")).collect {} }
+        testScheduler.runCurrent()
+        val now = testScheduler.currentTime
+        advanceUntilIdle()
+
+        assertEquals(now, testScheduler.currentTime) // nothing was left to wait for
+        assertEquals(1, pond.referenceCount("doc"))
+        assertEquals(1, docs.active)
+        back.cancel()
+    }
 }
