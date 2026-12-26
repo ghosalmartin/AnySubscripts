@@ -58,24 +58,26 @@ public data class Tree<Key, Value>(
         getTree(route)?.value
 
     private fun <Route> setValue(route: Route, newValue: Value?) where Route : Collection<Key> {
-        if (route.isEmpty()) {
-            invoke(newValue)
-        } else {
-            branches.getOrPut(route.first()) { Tree() }.setValue(route.dropFirst, newValue)
-        }
+        branch(route).value = newValue
     }
 
-    private fun <Route> getTree(route: Route): Tree<Key, Value>? where Route : Collection<Key> =
-        if (route.isEmpty()) this else branches[route.first()]?.getTree(route.dropFirst)
+    private fun <Route> getTree(route: Route): Tree<Key, Value>? where Route : Collection<Key> {
+        var tree = this
+        for (key in route) tree = tree.branches[key] ?: return null
+        return tree
+    }
 
     private fun <Route> setTree(route: Route, newValue: Tree<Key, Value>?) where Route : Collection<Key> {
-        val key = route.firstOrNull()
-        if (key != null) {
-            branches.getOrPut(key) { Tree() }.setTree(route.dropFirst, newValue)
-        } else {
-            value = newValue?.value
-            branches = newValue?.branches ?: mutableMapOf()
-        }
+        val tree = branch(route)
+        tree.value = newValue?.value
+        tree.branches = newValue?.branches ?: mutableMapOf()
+    }
+
+    /** The tree at [route], made if it is not there. */
+    private fun <Route> branch(route: Route): Tree<Key, Value> where Route : Collection<Key> {
+        var tree = this
+        for (key in route) tree = tree.branches.getOrPut(key) { Tree() }
+        return tree
     }
 
     internal fun forEachBranch(operation: (Key, Tree<Key, Value>) -> Unit) {
@@ -84,10 +86,15 @@ public data class Tree<Key, Value>(
 
     /** Removes the branches along [route] that hold nothing, deepest first, so routes no longer used cost nothing. */
     internal fun <Route> prune(route: Route) where Route : Collection<Key> {
-        val key = route.firstOrNull() ?: return
-        val branch = branches[key] ?: return
-        branch.prune(route.dropFirst)
-        if (branch.value == null && branch.branches.isEmpty()) branches.remove(key)
+        val trees = ArrayList<Tree<Key, Value>>(route.size + 1)
+        trees += this
+        for (key in route) trees += trees.last().branches[key] ?: break
+        val keys = route.take(trees.size - 1)
+        for (depth in keys.indices.reversed()) {
+            val branch = trees[depth + 1]
+            if (branch.value != null || branch.branches.isNotEmpty()) return
+            trees[depth].branches.remove(keys[depth])
+        }
     }
 
     public fun <Route> routes(route: Route): List<List<Key>> where Route : Collection<Key> {
