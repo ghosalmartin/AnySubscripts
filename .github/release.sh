@@ -2,11 +2,13 @@
 # Releases what is new since the last version, if any of it is a feature or a fix. The next semantic version comes from
 # the conventional commit subjects since the last tag: a breaking change (`type!:`, or `BREAKING CHANGE:` in a body)
 # bumps the major, or the minor while the major is 0; a `feat` bumps the minor; a `fix`, `perf` or `build(deps)` the
-# patch. The first release is 0.1.0. It is tagged by a GitHub release whose notes list those commits, and JitPack is
-# asked to build it; the release job then publishes it to GitHub Packages.
+# patch. The first release is 0.1.0.
 #
-# Run in CI by the release job, with GH_TOKEN set, on the commit to release. DRY_RUN=1 prints the version and the notes
-# and releases nothing.
+# Run in CI by the release job, on the commit to release, twice. First with no argument: it works out the version and
+# gives it to the steps that publish to GitHub Packages. Then, once they have, with `create` and GH_TOKEN set: it tags the
+# version by a GitHub release whose notes list those commits, and asks JitPack to build it. Tagged only once published,
+# a version whose publishing failed is untagged still, so running the job again publishes it again.
+# DRY_RUN=1 prints the version and the notes and releases nothing.
 set -euo pipefail
 
 if [ -n "$(git tag --contains HEAD --list 'v*')" ]; then
@@ -63,9 +65,14 @@ if [ "${DRY_RUN:-}" = 1 ]; then
     exit 0
 fi
 
+if [ "${1:-}" != create ]; then
+    echo "Releasing $tag."
+    # For the steps that publish it: the version, as 1.2.3.
+    if [ -n "${GITHUB_OUTPUT:-}" ]; then echo "version=$next" >>"$GITHUB_OUTPUT"; fi
+    exit 0
+fi
+
 gh release create "$tag" --target "$(git rev-parse HEAD)" --title "$tag" --notes "$notes"
 echo "Released $tag."
-# For the steps that publish it: the version, as 1.2.3.
-[ -n "${GITHUB_OUTPUT:-}" ] && echo "version=$next" >>"$GITHUB_OUTPUT"
 # JitPack builds a version the first time it is asked for; ask now, so it is ready when someone needs it.
 curl -fsS -m 30 -o /dev/null "https://jitpack.io/com/github/$GITHUB_REPOSITORY/$tag/build.log" || echo "JitPack didn't answer; it builds $tag when first asked."
