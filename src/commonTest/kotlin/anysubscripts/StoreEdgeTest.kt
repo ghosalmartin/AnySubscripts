@@ -14,6 +14,8 @@ import kotlin.test.Test
 import kotlin.coroutines.CoroutineContext
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import kotlin.time.Duration
+import kotlin.time.measureTime
 
 /** Runs what is dispatched to it only when told to, so a test can cancel a coroutine at an exact point. */
 internal class ManualDispatcher : CoroutineDispatcher() {
@@ -148,5 +150,27 @@ internal class StoreEdgeTest {
 
         assertEquals(0, store.subscriptionCount())
         assertEquals(null, store.subscriptionTree().getTree(listOf(Location.Key("a"))))
+    }
+
+    @Test
+    fun `a batch walks the streams below its writes once however many writes it has`() = runTest {
+        suspend fun batch(count: Int): Duration {
+            val store = store()
+            val seen = IntArray(count)
+            val jobs = List(count) { launch { store.stream(Route("doc", "field $it", "x")).collect { _ -> seen[it]++ } } }
+            advanceUntilIdle()
+            val updates = List(count) { Route("doc") to mapOf("field $it" to mapOf("x" to it)) }
+            val elapsed = measureTime { store.batch(updates) }
+            advanceUntilIdle()
+            jobs.forEach { it.cancel() }
+            assertTrue(seen.all { it == 2 }, "each stream hears the batch once")
+            return elapsed
+        }
+
+        // Eight times the writes and the streams take about eight times as long; walking every stream for every write,
+        // sixty-four.
+        val small = (1..3).minOf { batch(250) }
+        val large = (1..3).minOf { batch(2000) }
+        assertTrue(large < small * 30, "250 writes over 250 streams took $small, 2000 over 2000 took $large")
     }
 }

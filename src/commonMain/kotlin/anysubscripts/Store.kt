@@ -134,12 +134,27 @@ public class Store(dispatcher: CoroutineDispatcher = Dispatchers.Default) {
     }
 
     private fun applyBatch(updates: List<Pair<Route, Any?>>) {
+        val written = LinkedHashSet<List<Location>>()
         val routes = mutableSetOf<List<Location>>()
         updates.forEach { (route, value) ->
+            val route = route.toList()
             val before = data
             data = data.setting(route, value)
-            routes += subscriptions.routes(route).filter { subscriptions[it] != null }.map { it.toList() }
-            routes += displaced(route.toList(), before)
+            written += route
+            routes += displaced(route, before)
+        }
+        // Each written route's subscribed ancestors, and what is subscribed below it, walked once however many
+        // updates wrote there or above it.
+        written.forEach { route ->
+            var tree: Tree<Location, Subject>? = subscriptions
+            for (depth in route.indices) {
+                if (tree == null) break
+                if (tree() != null) routes += route.subList(0, depth)
+                tree = tree.at(route[depth])
+            }
+            if (tree != null && route.indices.none { route.subList(0, it) in written }) {
+                tree.traverse(sorted = false) { subRoute, subject -> if (subject != null) routes += route + subRoute }
+            }
         }
         routes.sortedWith { route1, route2 -> route1.compareTo(route2) }
             .forEach { route -> subscriptions[route]?.let { notify(it, data[route]) } }

@@ -80,6 +80,8 @@ public data class Tree<Key, Value>(
         return tree
     }
 
+    internal fun at(key: Key): Tree<Key, Value>? = branches[key]
+
     internal fun forEachBranch(operation: (Key, Tree<Key, Value>) -> Unit) {
         branches.forEach { (key, branch) -> operation(key, branch) }
     }
