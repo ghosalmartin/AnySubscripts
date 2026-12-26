@@ -56,12 +56,15 @@ public val Location.intValue: Int? get() = index
 public fun Location(stringValue: String): Location = Location.Key(stringValue)
 public fun Location(intValue: Int): Location = Location.Index(intValue)
 
-public operator fun Collection<Location>.compareTo(rhs: Collection<Location>): Int =
-    zip(rhs)
-        .firstOrNull { it.first != it.second }
-        ?.let {
-            it.first.compareTo(it.second)
-        } ?: size.compareTo(rhs.size)
+public operator fun Collection<Location>.compareTo(rhs: Collection<Location>): Int {
+    val left = iterator()
+    val right = rhs.iterator()
+    while (left.hasNext() && right.hasNext()) {
+        val order = left.next().compareTo(right.next())
+        if (order != 0) return order
+    }
+    return size.compareTo(rhs.size)
+}
 
 // fun Sequence<Any?>.joined(separator: String = ".") =
 //    asSequence().map { it.description }
