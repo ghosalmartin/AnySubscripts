@@ -476,4 +476,25 @@ internal class PondEdgeTest {
 
         assertNull(pond.store.get())
     }
+
+    @Test
+    fun `removing a released document keeps one still streamed below it`() = runTest {
+        val pond = pond(Docs(
+            mapping = { if (it.size >= 2 && it.elementAt(1) == Location("b")) flowOf("B" to it.take(2)) else flowOf("A" to it.take(1)) },
+            gush = { id -> flow { emit(if (id == "A") mapOf("x" to 1) else mapOf("y" to 2)); awaitCancellation() } },
+        ))
+        val seen = mutableListOf<Any?>()
+        val above = launch { pond.stream(Route("a", "x")).collect {} }
+        advanceUntilIdle()
+        val below = launch { pond.stream(Route("a", "b", "y"), BufferingPolicy.Unbounded).collect { seen += it } }
+        advanceUntilIdle()
+        assertEquals<Any?>(mapOf("a" to mapOf("x" to 1, "b" to mapOf("y" to 2))), pond.store.get())
+
+        above.cancel(); advanceUntilIdle()
+
+        assertEquals<Any?>(mapOf("a" to mapOf("b" to mapOf("y" to 2))), pond.store.get())
+        assertEquals(listOf<Any?>(2), seen)
+        below.cancel(); advanceUntilIdle()
+        assertNull(pond.store.get())
+    }
 }

@@ -298,7 +298,12 @@ public class Pond<GushID : Any>(
         scope.launch {
             // A document that takes a route after this writes after this, so its value stays.
             val free = routes.filter { it !in owners }
-            if (free.isNotEmpty()) store.batch(free.map { it to null })
+            if (free.isEmpty()) return@launch
+            // A document still streamed at a route below one of these stays where it is.
+            val below = owners.keys.filter { owned ->
+                gushes[owners[owned]]?.hasValue == true && free.any { owned.size > it.size && owned.subList(0, it.size) == it }
+            }
+            store.clear(free, keeping = below)
         }
     }
 

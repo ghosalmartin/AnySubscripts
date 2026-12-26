@@ -99,6 +99,10 @@ public class Store(dispatcher: CoroutineDispatcher = Dispatchers.Default) {
         withContext(serial) { applyBatch(updates) }
     }
 
+    /** Removes what is at [routes] but for what is at [keeping], below them, as one change: streams of what is kept hear nothing. */
+    internal suspend fun clear(routes: List<Route>, keeping: List<Route>): Unit =
+        withContext(serial) { applyBatch(routes.map { it to null } + keeping.map { it to data[it] }) }
+
     public suspend fun get(vararg route: Location): Any? = get(route.toList())
 
     /** The committed value at [route]; reads the current tree directly, without waiting for the lane. */
