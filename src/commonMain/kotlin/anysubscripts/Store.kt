@@ -124,13 +124,23 @@ public class Store(dispatcher: CoroutineDispatcher = Dispatchers.Default) {
     // Everything below runs on `serial` and never suspends.
 
     private fun didSet(route: List<Location>, value: Any?, before: Any?) {
-        route.lineage.reversed().forEach { ancestor ->
-            subscriptions[ancestor]?.let { notify(it, data[ancestor]) }
+        // The streams above the route, the root's first, then those at and below it: down the subscriptions and the
+        // value side by side, so each stream costs one step rather than a walk from the top.
+        var tree: Tree<Location, Subject>? = subscriptions
+        var at = data
+        for (location in route) {
+            if (tree == null) break
+            tree()?.let { notify(it, at) }
+            at = at[location]
+            tree = tree.at(location)
         }
-        subscriptions.getTree(route)?.traverse { subRoute, subject ->
-            subject?.let { notify(it, value[subRoute]) }
-        }
+        tree?.let { didSet(it, value) }
         displaced(route, before).forEach { subscriptions[it]?.let { subject -> notify(subject, data[it]) } }
+    }
+
+    private fun didSet(tree: Tree<Location, Subject>, value: Any?) {
+        tree()?.let { notify(it, value) }
+        tree.forEachBranch { location, branch -> didSet(branch, value[location]) }
     }
 
     private fun applyBatch(updates: List<Pair<Route, Any?>>) {
