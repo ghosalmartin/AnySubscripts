@@ -45,7 +45,7 @@ public class Store(dispatcher: CoroutineDispatcher = Dispatchers.Default) {
     /**
      * Subscribes to [route] immediately: the returned flow starts with
      * the value at [route] when this call ran, then every change after it; a write that leaves [route] with an equal
-     * value is not a change. It can be collected once, and must be: the
+     * value, its maps' keys in the order they were, is not a change. It can be collected once, and must be: the
      * subscription ends when its collection does, so a flow that is never collected keeps it open.
      */
     public suspend fun stream(route: Route, bufferingPolicy: BufferingPolicy = BufferingPolicy.Default): Flow<Any?> =
@@ -152,7 +152,7 @@ public class Store(dispatcher: CoroutineDispatcher = Dispatchers.Default) {
     private fun didSet(tree: Tree<Location, Subject>, old: Any?, new: Any?) {
         if (old === new) return
         tree()?.let {
-            if (old == new) return
+            if (old.isSameAs(new)) return
             notify(it, new)
         }
         tree.forEachBranch { location, branch -> didSet(branch, old[location], new[location]) }
@@ -187,7 +187,7 @@ public class Store(dispatcher: CoroutineDispatcher = Dispatchers.Default) {
             val subject = subscriptions[route] ?: return@forEach
             val old = start[route]
             val new = data[route]
-            if (old !== new && old != new) notify(subject, new)
+            if (!old.isSameAs(new)) notify(subject, new)
         }
     }
 

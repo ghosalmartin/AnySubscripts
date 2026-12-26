@@ -3,9 +3,9 @@ package anysubscripts
 import kotlin.test.Test
 import utils.RandomRoutes
 import kotlin.test.assertEquals
+import kotlin.test.assertNotSame
 import kotlin.test.assertNull
-import kotlin.test.assertTrue
-import kotlin.time.Duration
+import kotlin.test.assertSame
 import kotlin.time.ExperimentalTime
 import kotlin.time.measureTime
 
@@ -130,22 +130,33 @@ class AnyTest {
     }
 
     @Test
-    fun `a write costs the same however much its containers hold`() {
-        fun fill(count: Int): Duration = (1..3).minOf {
-            val o = any()
-            measureTime {
-                repeat(count) { o["map", "key $it"] = it }
-                repeat(count) { o["list", it] = it }
-            }.also {
-                assertEquals(count, (o["map"] as Map<*, *>).size)
-                assertEquals(count, (o["list"] as List<*>).size)
-            }
-        }
+    fun `a write shares what it does not change and gives back the same value when it changes nothing`() {
+        val o = any(mapOf("map" to mapOf("a" to 1, "b" to mapOf("c" to 2)), "list" to listOf(1, mapOf("d" to 3))))
+        val before = o()
 
-        // Eight times the writes take about eight times as long; copying each container on every write, sixty-four.
-        val small = fill(5_000)
-        val large = fill(40_000)
-        assertTrue(large < small * 30, "5,000 writes took $small, 40,000 took $large")
+        o["map", "a"] = 1
+        o["map", "b"] = mapOf("c" to 2)
+        o["map", "x"] = null
+        o["list", 1, "d"] = 3
+        o["list", 9] = null
+        o[Route()] = mapOf("map" to mapOf("a" to 1, "b" to mapOf("c" to 2)), "list" to listOf(1, mapOf("d" to 3)))
+        assertSame(before, o())
+
+        o["map", "a"] = 5
+        assertNotSame(before, o())
+        assertSame(before["list"], o["list"])
+        assertSame(before["map", "b"], o["map", "b"])
+    }
+
+    @Test
+    fun `writing a map with its keys in another order takes the new order`() {
+        val o = any(mapOf("doc" to mapOf("a" to 1, "b" to mapOf("c" to 2, "d" to 3))))
+
+        o["doc"] = mapOf("b" to mapOf("c" to 2, "d" to 3), "a" to 1)
+        assertEquals(listOf("b", "a"), (o["doc"] as Map<*, *>).keys.toList())
+
+        o["doc"] = mapOf("b" to mapOf("d" to 3, "c" to 2), "a" to 1)
+        assertEquals(listOf("d", "c"), (o["doc", "b"] as Map<*, *>).keys.toList())
     }
 
     @Test

@@ -229,4 +229,22 @@ internal class StoreEdgeTest {
         assertEquals(10, heard)
         jobs.forEach { it.cancel() }
     }
+
+    @Test
+    fun `a map written with its keys in another order is a change`() = runTest {
+        val store = store()
+        store.set(Route("doc"), mapOf("m" to mapOf("a" to 1, "b" to 2), "n" to 1))
+        val seen = mutableListOf<Any?>()
+        val job = launch { store.stream(Route("doc", "m"), BufferingPolicy.Unbounded).collect { seen.add((it as Map<*, *>).keys.toList()) } }
+        advanceUntilIdle()
+
+        store.set(Route("doc"), mapOf("m" to mapOf("b" to 2, "a" to 1), "n" to 1))
+        advanceUntilIdle()
+        store.batch(listOf(Route("doc", "m") to mapOf("a" to 1, "b" to 2)))
+        advanceUntilIdle()
+
+        assertEquals(listOf<Any?>(listOf("a", "b"), listOf("b", "a"), listOf("a", "b")), seen)
+        assertEquals(listOf("a", "b"), (store.get(Route("doc", "m")) as Map<*, *>).keys.toList())
+        job.cancel()
+    }
 }

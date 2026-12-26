@@ -33,12 +33,12 @@ public operator fun Any?.get(location: Location): Any? =
  * nulls in a list, are removed all the way up.
  *
  * A write that changes nothing gives back the very value it was made on, when that is a frozen one, so whether
- * anything changed is one identity check.
+ * anything changed is one identity check. Putting a map's keys in another order is a change.
  */
 public fun Any?.setting(route: Route, value: Any?): Any? = setting(route.toList(), 0, value.frozen())
 
 private fun Any?.setting(route: List<Location>, from: Int, value: Any?): Any? {
-    if (from == route.size) return if (this == value) this else value
+    if (from == route.size) return if (isSameAs(value)) this else value
     val location = route[from]
     return setting(location, this[location].setting(route, from + 1, value))
 }
@@ -84,6 +84,23 @@ private fun Any?.setting(location: Location, value: Any?): Any? =
             }
         }
     }
+
+/**
+ * Whether [value] is this value over again: equal to it, with the keys of every map in it in the same order. Maps
+ * that only equal each other can still be told apart by that order, so one is not a stand-in for the other.
+ */
+internal fun Any?.isSameAs(value: Any?): Boolean =
+    when {
+        this === value -> true
+        this is FrozenMap -> value is FrozenMap && (map === value.map || size == value.size && isSameAs(value))
+        this is FrozenList -> value is FrozenList && (list === value.list || size == value.size && indices.all { this[it].isSameAs(value[it]) })
+        else -> this == value
+    }
+
+private fun FrozenMap.isSameAs(value: FrozenMap): Boolean {
+    val others = value.entries.iterator()
+    return entries.all { (key, mine) -> others.next().let { key == it.key && mine.isSameAs(it.value) } }
+}
 
 /**
  * An immutable deep copy of [this], made once when a value enters a tree. Values that are already
