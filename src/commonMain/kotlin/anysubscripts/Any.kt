@@ -32,8 +32,8 @@ public operator fun Any?.get(location: Location): Any? =
  * index anything that is not a list (padding it with nulls); a container left empty, and trailing
  * nulls in a list, are removed all the way up.
  *
- * A write that changes nothing gives back the very value it was made on, when that is a frozen one, so whether
- * anything changed is one identity check. Putting a map's keys in another order is a change.
+ * A write that changes nothing gives back the very value it was made on, when that is a frozen one or a scalar, so
+ * whether anything changed is one identity check; a map or list that is not frozen is never given back, nor kept. Putting a map's keys in another order is a change.
  */
 public fun Any?.setting(route: Route, value: Any?): Any? = setting(route.toList(), 0, value.frozen())
 
@@ -62,7 +62,7 @@ private fun Any?.setting(location: Location, value: Any?): Any? =
         is Location.Index -> {
             val index = location.index
             if (index < 0) {
-                this
+                frozen()
             } else {
                 val original = when (this) {
                     is FrozenList -> list
@@ -94,6 +94,8 @@ internal fun Any?.isSameAs(value: Any?): Boolean =
         this === value -> true
         this is FrozenMap -> value is FrozenMap && (map === value.map || size == value.size && isSameAs(value))
         this is FrozenList -> value is FrozenList && (list === value.list || size == value.size && indices.all { this[it].isSameAs(value[it]) })
+        // A container that is not frozen is its owner's to change, so it is never taken for the value itself.
+        this is Map<*, *> || this is List<*> -> false
         else -> this == value
     }
 

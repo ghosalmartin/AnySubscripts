@@ -175,4 +175,20 @@ class AnyTest {
         assertEquals<Any?>(mapOf("a" to listOf(1, "x", mapOf("b" to 2)), "c" to 3, "d" to 4), o())
         assertEquals(any(o()), o)
     }
+
+    @Test
+    fun `setting never gives back or keeps the map or list it was given`() {
+        val list = mutableListOf(1)
+        val map = mutableMapOf<String, Any?>("a" to list)
+
+        val same = map.setting(Route("a"), listOf(1)) as Map<*, *>
+        val skipped = list.setting(Route(-1), 5) as List<*>
+        val whole = map.setting(Route(), mapOf("a" to listOf(1)))
+        list += 2
+        map["b"] = 3
+
+        assertEquals<Any?>(mapOf("a" to listOf(1)), same)
+        assertEquals<Any?>(listOf(1), skipped)
+        assertEquals<Any?>(mapOf("a" to listOf(1)), whole)
+    }
 }
