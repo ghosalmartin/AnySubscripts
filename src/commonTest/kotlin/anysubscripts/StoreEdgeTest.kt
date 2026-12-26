@@ -4,6 +4,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -14,8 +15,6 @@ import kotlin.test.Test
 import kotlin.coroutines.CoroutineContext
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
-import kotlin.time.Duration
-import kotlin.time.measureTime
 
 /** Runs what is dispatched to it only when told to, so a test can cancel a coroutine at an exact point. */
 internal class ManualDispatcher : CoroutineDispatcher() {
@@ -153,26 +152,42 @@ internal class StoreEdgeTest {
     }
 
     @Test
-    fun `a batch walks the streams below its writes once however many writes it has`() = runTest {
-        suspend fun batch(count: Int): Duration {
-            val store = store()
-            val seen = IntArray(count)
-            val jobs = List(count) { launch { store.stream(Route("doc", "field $it", "x")).collect { _ -> seen[it]++ } } }
-            advanceUntilIdle()
-            val updates = List(count) { Route("doc") to mapOf("draft" to it) } +
-                (Route("doc") to List(count) { "field $it" to mapOf("x" to it) }.toMap())
-            val elapsed = measureTime { store.batch(updates) }
-            advanceUntilIdle()
-            jobs.forEach { it.cancel() }
-            assertTrue(seen.all { it == 2 }, "each stream hears the batch once")
-            return elapsed
-        }
+    fun `a batch looks at each stream below its writes once however many writes it has`() = runTest {
+        val count = 500
+        val store = store()
+        val seen = IntArray(count)
+        val jobs = List(count) { launch { store.stream(Route("doc", "field $it", "x")).collect { _ -> seen[it]++ } } }
+        val root = launch { store.stream(Route()).collect {} }
+        advanceUntilIdle()
 
-        // Eight times the writes and the streams take about eight times as long; walking every stream for every write,
-        // sixty-four.
-        val small = (1..3).minOf { batch(250) }
-        val large = (1..3).minOf { batch(2000) }
-        assertTrue(large < small * 30, "250 writes over 250 streams took $small, 2000 over 2000 took $large")
+        store.batch(
+            List(count) { Route("doc") to mapOf("draft" to it) } +
+                List(count) { Route("doc", "field $it", "x") to -1 } +
+                (Route("doc") to List(count) { "field $it" to mapOf("x" to it) }.toMap())
+        )
+        advanceUntilIdle()
+
+        // The root, "doc", and a field and its "x" for each stream: not all of those again for each of the writes.
+        assertEquals(2L + 2 * count, store.walked())
+        assertTrue(seen.all { it == 2 }, "each stream hears the batch once")
+        (jobs + root).forEach { it.cancel() }
+    }
+
+    @Test
+    fun `a batch looks at nothing below a value it left as it was`() = runTest {
+        val store = store()
+        store.set(Route("doc"), mapOf("left" to List(100) { "field $it" to it }.toMap(), "written" to mapOf("x" to 0)))
+        val heard = mutableListOf<Any?>()
+        val jobs = List(100) { launch { store.stream(Route("doc", "left", "field $it")).drop(1).collect { value -> heard += value } } } +
+            launch { store.stream(Route("doc", "written", "x")).drop(1).collect { heard += it } }
+        advanceUntilIdle()
+
+        store.batch(listOf(Route("doc") to (store.get(Route("doc")) as Map<*, *> + ("written" to mapOf("x" to 1)))))
+        advanceUntilIdle()
+
+        assertEquals(listOf<Any?>(1), heard)
+        assertEquals(4L, store.walked()) // "doc", "left", "written" and its "x"
+        jobs.forEach { it.cancel() }
     }
 
     @Test

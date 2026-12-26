@@ -38,6 +38,8 @@ public class Store(dispatcher: CoroutineDispatcher = Dispatchers.Default) {
     private val subscriptions = Tree<Location, Subject>()
     private val transactions = Transactions<Pair<List<Location>, Any?>>()
     private var count = 0
+    /** How many places in [subscriptions] batches have looked at. */
+    private var walked = 0L
 
     public suspend fun stream(vararg route: Location, bufferingPolicy: BufferingPolicy = BufferingPolicy.Default): Flow<Any?> =
         stream(route.toList(), bufferingPolicy)
@@ -124,6 +126,9 @@ public class Store(dispatcher: CoroutineDispatcher = Dispatchers.Default) {
         count
     }
 
+    /** How many places in the subscriptions batches have looked at; for tests. */
+    internal suspend fun walked(): Long = withContext(serial) { walked }
+
     /** The subscriptions themselves; for tests. */
     internal suspend fun subscriptionTree(): Tree<Location, Subject> = withContext(serial) { subscriptions }
 
@@ -165,33 +170,57 @@ public class Store(dispatcher: CoroutineDispatcher = Dispatchers.Default) {
     private fun applyBatch(updates: List<Pair<Route, Any?>>) {
         val start = data
         val written = LinkedHashSet<List<Location>>()
-        val routes = mutableSetOf<List<Location>>()
+        val displaced = mutableSetOf<List<Location>>()
         updates.forEach { (route, value) ->
             val route = route.toList()
             val before = data
             data = data.setting(route, value)
             written += route
-            routes += displaced(route, before)
+            displaced += displaced(route, before)
         }
         if (data === start) return
-        // Each written route's subscribed ancestors, and what is subscribed below it, walked once however many
-        // updates wrote there or above it.
+        // The streams above each written route and those at and below it whose value changed, each looked at once
+        // however many updates wrote there or above it, and nothing below a value that was left as it was.
+        val changed = HashMap<List<Location>, Any?>()
+        val above = HashSet<List<Location>>()
         written.forEach { route ->
             var tree: Tree<Location, Subject>? = subscriptions
+            var old = start
+            var new = data
             for (depth in route.indices) {
                 if (tree == null) break
-                if (tree() != null) routes += route.subList(0, depth)
+                if (tree() != null) {
+                    val ancestor = route.subList(0, depth)
+                    if (above.add(ancestor)) {
+                        walked++
+                        if (!old.isSameAs(new)) changed[ancestor] = new
+                    }
+                }
+                old = old[route[depth]]
+                new = new[route[depth]]
                 tree = tree.at(route[depth])
             }
             if (tree != null && route.indices.none { route.subList(0, it) in written }) {
-                tree.traverse(sorted = false) { subRoute, subject -> if (subject != null) routes += route + subRoute }
+                changed(tree, route.toMutableList(), old, new, changed)
             }
         }
-        routes.sortedWith { route1, route2 -> route1.compareTo(route2) }.forEach { route ->
-            val subject = subscriptions[route] ?: return@forEach
-            val old = start[route]
-            val new = data[route]
-            if (!old.isSameAs(new)) notify(subject, new)
+        displaced.forEach { if (it !in changed && !start[it].isSameAs(data[it])) changed[it] = data[it] }
+        changed.keys.sortedWith { route1, route2 -> route1.compareTo(route2) }
+            .forEach { route -> subscriptions[route]?.let { notify(it, changed[route]) } }
+    }
+
+    /** Puts in [changed] the streams in [tree], which is at [route], whose value changed from [old] to [new]. */
+    private fun changed(tree: Tree<Location, Subject>, route: MutableList<Location>, old: Any?, new: Any?, changed: MutableMap<List<Location>, Any?>) {
+        walked++
+        if (old === new) return
+        if (tree() != null) {
+            if (old.isSameAs(new)) return
+            changed[route.toList()] = new
+        }
+        tree.forEachBranch { location, branch ->
+            route.add(location)
+            changed(branch, route, old[location], new[location], changed)
+            route.removeAt(route.lastIndex)
         }
     }
 
